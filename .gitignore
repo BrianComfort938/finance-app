@@ -1,0 +1,9 @@
+venv/
+config.json
+creds/
+data/
+__pycache__/
+*.pyc
+pip_install.log
+.pytest_cache/
+~$*.xlsx

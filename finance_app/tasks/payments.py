@@ -1,0 +1,572 @@
+"""Payment processor: checks, e-transfers and new-apartment payments.
+
+Port of tasks/payment_processer/attain_check_information.py.
+
+Everything here is GUI-free. Task functions take a ``TaskContext`` first; pure helpers
+(cell mappings, validation, records) are unit-tested in tests/test_payments.py.
+Checks are recorded in the ``checks`` table of the record store (one row per check, lines as json).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import datetime as dt
+
+from .. import TEMPLATE_DIR
+from ..core import accounts
+from ..core.office import (ExcelPrinter, amount_in_words, fmt_amount, fill_workbook, parse_dmy,
+                           today_dmy)
+from ..core.runner import TaskCancelled, TaskContext
+
+PAYMENT_URL = "https://imos.churchofjesuschrist.org/payment-creation/one-time/"
+JOURNAL_URL = "https://imos.churchofjesuschrist.org/journals/#!/create-new"
+
+PRF_TEMPLATE = TEMPLATE_DIR / "payment" / "prf_template.xlsx"
+CHECK_TEMPLATE = TEMPLATE_DIR / "payment" / "check_template.xlsx"
+
+PRF_FIRST_ROW = 39
+MAX_LINES = 20            # rows 39..58 on the PRF template
+DB_TEXT_LIMIT = 45        # legacy truncated beneficiary / description to 45 characters
+ETRANSFER_DESC_LIMIT = 30  # maxlength of the IMOS e-payment description box
+
+CHECK, ETRANSFER, APARTMENT = "check", "etransfer", "apartment"
+KIND_LABELS = {CHECK: "Check", ETRANSFER: "E-transfer", APARTMENT: "Apartment"}
+
+
+# =============================================================================== data model
+@dataclass
+class Line:
+    description: str
+    amount: int
+    account: str  # two digit code from core.accounts; "" = pick it by hand in IMOS
+
+
+@dataclass
+class Payment:
+    beneficiary: str
+    lines: list[Line]
+    invoice_date: str = field(default_factory=today_dmy)   # dd/mm/yyyy
+    requester: str = ""
+
+    @property
+    def total(self) -> int:
+        return sum(int(l.amount) for l in self.lines)
+
+
+@dataclass
+class Steps:
+    print_prf: bool = True
+    print_check: bool = True
+    log_db: bool = True
+    imos: bool = False        # journal entry (checks) / e-transfer form (e-transfers) on IMOS
+
+
+@dataclass
+class PaymentRequest:
+    kind: str
+    payments: list[Payment]
+    steps: Steps
+
+
+# =============================================================================== builders
+def build_apartment_payments(landlord: str, apartment: str, monthly_rent: int, months_rent: int,
+                             months_deposit: int, invoice_date: str, requester: str,
+                             agency: str | None = None, include_agency: bool = True) -> list[Payment]:
+    """First check: rent + security deposit to the landlord. Second check: one month agency fee."""
+    if monthly_rent <= 0:
+        raise ValueError("Rent must be more than zero.")
+    if months_rent < 1:
+        raise ValueError("Rent months must be at least 1.")
+    if months_deposit < 0:
+        raise ValueError("Deposit months cannot be negative.")
+    apt = apartment.strip().upper()
+    lines = [Line(f"{months_rent} MONTHS RENT NEW {apt} APT", int(monthly_rent) * int(months_rent), "04")]
+    if months_deposit > 0:
+        lines.append(Line(f"SECURITY DEPOSIT NEW {apt} APT", int(monthly_rent) * int(months_deposit), "52"))
+    payments = [Payment(landlord.strip().upper(), lines, invoice_date, requester)]
+    if include_agency:
+        payee = (agency or "").strip().upper() or landlord.strip().upper()
+        payments.append(Payment(payee, [Line(f"AGENCY FEES NEW {apt} APT", int(monthly_rent), "04")],
+                                invoice_date, requester))
+    return payments
+
+
+# =============================================================================== validation
+def validate_payment(p: Payment, *, kind: str, steps: Steps) -> tuple[list[str], list[str]]:
+    """Returns (errors, warnings). Errors block the run."""
+    errors: list[str] = []
+    warns: list[str] = []
+    who = p.beneficiary or "(no beneficiary)"
+    if not p.beneficiary.strip():
+        errors.append("Beneficiary is required.")
+    if not p.lines:
+        errors.append(f"{who}: no lines.")
+    if len(p.lines) > MAX_LINES:
+        errors.append(f"{who}: at most {MAX_LINES} lines.")
+    for i, l in enumerate(p.lines, 1):
+        if not l.description.strip():
+            errors.append(f"{who}, line {i}: description is required.")
+        if int(l.amount) <= 0:
+            errors.append(f"{who}, line {i}: amount must be more than zero.")
+        if not accounts.is_valid(l.account):
+            errors.append(f"{who}, line {i}: account is required.")
+        if kind == ETRANSFER and steps.imos and len(l.description) > ETRANSFER_DESC_LIMIT:
+            warns.append(f"{who}, line {i}: description is over {ETRANSFER_DESC_LIMIT} characters.")
+    try:
+        parse_dmy(p.invoice_date)
+    except ValueError as e:
+        errors.append(str(e))
+    if steps.print_prf and not p.requester.strip():
+        errors.append("Requester is required.")
+    if kind != ETRANSFER and steps.print_check and p.total > 0:
+        try:
+            if len(amount_in_words(p.total)) > 75:
+                warns.append(f"{who}: amount in words may not fit on the check.")
+        except Exception:  # noqa: BLE001
+            errors.append("Cannot write the amount in words.")
+    return errors, warns
+
+
+def validate_request(req: PaymentRequest, cfg, browser_alive: bool) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warns: list[str] = []
+    if req.kind not in KIND_LABELS:
+        errors.append("Type is required.")
+    if req.kind == ETRANSFER and (req.steps.print_check or req.steps.log_db):
+        # these steps simply do not apply to e-transfers
+        pass
+    for p in req.payments:
+        e, w = validate_payment(p, kind=req.kind, steps=req.steps)
+        errors += e
+        warns += w
+    if req.steps.imos and not browser_alive:
+        errors.append("Sign in first.")
+    if req.steps.print_prf and not (cfg.get("mission.finance_secretary") or "").strip():
+        warns.append("Finance secretary is not set.")
+    if req.steps.imos and req.kind != ETRANSFER and not (cfg.get("finance.mission_bank_account") or "").strip():
+        warns.append("Bank label is not set.")
+    return errors, warns
+
+
+def request_summary(req: PaymentRequest) -> str:
+    out = [f"Type: {KIND_LABELS.get(req.kind, req.kind)}"]
+    for n, p in enumerate(req.payments, 1):
+        prefix = f"Payment {n}: " if len(req.payments) > 1 else ""
+        out.append(f"\n{prefix}{p.beneficiary}   (invoice {p.invoice_date}, requester {p.requester or '-'})")
+        for l in p.lines:
+            acct = accounts.get(l.account).label if accounts.is_valid(l.account) else "(no account)"
+            out.append(f"   {l.description}  |  {fmt_amount(l.amount)} XOF  |  {acct}")
+        out.append(f"   Total {fmt_amount(p.total)}")
+    s = req.steps
+    todo = []
+    if s.print_prf:
+        todo.append("print PRF")
+    if s.print_check and req.kind != ETRANSFER:
+        todo.append("print check")
+    if s.log_db and req.kind != ETRANSFER:
+        todo.append("record check")
+    if s.imos:
+        todo.append("fill e-transfer" if req.kind == ETRANSFER else "fill journal")
+    out.append("\nSteps: " + (", ".join(todo) if todo else "none"))
+    return "\n".join(out)
+
+
+# =============================================================================== Excel cell mappings
+def prf_cells(p: Payment, cfg) -> dict[str, Any]:
+    """Cells of templates/payment/prf_template.xlsx (same mapping as the legacy script)."""
+    cells: dict[str, Any] = {"I18": p.beneficiary, "F33": p.invoice_date, "B63": p.requester}
+    officer = (cfg.get("mission.finance_secretary") or "").strip()
+    if officer:
+        cells["B70"] = officer.upper()
+    president = (cfg.get("mission.president") or "").strip()
+    if president:
+        cells["H63"] = f"PRESIDENT {president.upper()}"
+    unit = cfg.get("finance.unit_code") or "IVC01"
+    prefix = str(cfg.get("finance.ledger_prefix") or "1389")
+    for i, l in enumerate(p.lines):
+        acct = accounts.get(l.account)
+        r = PRF_FIRST_ROW + i
+        cells[f"B{r}"] = i + 1
+        cells[f"C{r}"] = unit
+        cells[f"D{r}"] = acct.ledger(prefix) + acct.dept
+        cells[f"E{r}"] = acct.acct
+        cells[f"L{r}"] = l.description
+        cells[f"S{r}"] = int(l.amount)
+    return cells
+
+
+def check_cells(p: Payment) -> dict[str, Any]:
+    """Cells of templates/payment/check_template.xlsx."""
+    return {
+        "U1": f"#{int(p.total):,}#",
+        "H3": amount_in_words(p.total),
+        "D5": p.beneficiary.upper(),
+        "V6": today_dmy(),
+    }
+
+
+# =============================================================================== journal / database text
+def journal_description(p: Payment, check_number: str) -> str:
+    first = p.lines[0].description if p.lines else ""
+    return f"{p.beneficiary} - {first} - CHQ{check_number}"[:254]
+
+
+def bank_line_description(p: Payment, check_number: str) -> str:
+    return f"CHQ{check_number} {p.beneficiary}"
+
+
+def check_record(p: Payment, check_number: str, kind: str = CHECK) -> dict[str, Any]:
+    """One ``checks`` row for a check (all its lines kept in ``lines``)."""
+    first = p.lines[0] if p.lines else None
+    try:
+        date = parse_dmy(p.invoice_date).isoformat()
+    except ValueError:
+        date = dt.date.today().isoformat()
+    return {
+        "check_number": str(check_number),
+        "date": date,
+        "vendor": p.beneficiary,
+        "description": "; ".join(l.description for l in p.lines),
+        "amount": int(p.total),
+        "account_code": first.account if first else "",
+        "payment_type": kind if kind in (CHECK, ETRANSFER, APARTMENT) else CHECK,
+        "status": "drafted",
+        "lines": [{"description": l.description, "amount": int(l.amount), "account": l.account} for l in p.lines],
+        "requester": p.requester,
+    }
+
+
+def next_check_number(previous: str | None) -> str:
+    """'0123' -> '0124'; anything non-numeric -> ''."""
+    if previous and str(previous).strip().isdigit():
+        s = str(previous).strip()
+        return str(int(s) + 1).zfill(len(s))
+    return ""
+
+
+def log_check(store, p: Payment, check_number: str, kind: str = CHECK) -> dict:
+    """Record the check in the ``checks`` table (one row, lines in json). Returns the stored row."""
+    return store.insert("checks", check_record(p, check_number, kind))
+
+
+def check_number_exists(store, check_number: str) -> bool:
+    return bool(store.list("checks", where={"check_number": str(check_number)}))
+
+
+# =============================================================================== printing
+def print_prf(ctx: TaskContext, cfg, p: Payment, printer: ExcelPrinter) -> None:
+    ctx.log("Creating the Payment Request Form...")
+    msg = _render(cfg, PRF_TEMPLATE, prf_cells(p, cfg), f"prf_{p.beneficiary}", printer)
+    ctx.log(f"PRF {msg}")
+
+
+def print_check(ctx: TaskContext, cfg, p: Payment, printer: ExcelPrinter) -> None:
+    ctx.log("Creating the check...")
+    msg = _render(cfg, CHECK_TEMPLATE, check_cells(p), f"check_{p.beneficiary}", printer)
+    ctx.log(f"Check {msg}")
+
+
+def _render(cfg, template, cells, label, printer: ExcelPrinter) -> str:
+    path = fill_workbook(template, cells, label)
+    return printer.output(path, (1, 1))
+
+
+# =============================================================================== Playwright (IMOS)
+def _short(e: BaseException) -> str:
+    text = (str(e) or e.__class__.__name__).strip().splitlines()
+    return (text[0] if text else e.__class__.__name__)[:200]
+
+
+class Stepper:
+    """Runs browser steps; a failed step asks the user to do it by hand instead of aborting."""
+
+    def __init__(self, ctx: TaskContext, max_failures: int = 2):
+        self.ctx = ctx
+        self.failures = 0
+        self.max_failures = max_failures
+        self.manual = False   # user chose to finish the form by hand
+
+    def run(self, label: str, fn: Callable[[], Any]) -> bool:
+        if self.manual:
+            return False
+        self.ctx.check_cancelled()
+        try:
+            fn()
+            return True
+        except TaskCancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 - any browser problem falls back to manual
+            self.failures += 1
+            reason = _short(e)
+            self.ctx.warn(f"Could not {label} automatically: {reason}")
+            self.ctx.pause(f"Could not {label}. Do it in the browser, then Continue.\n\n{reason}",
+                           title="Manual step")
+            if self.failures >= self.max_failures:
+                if self.ctx.confirm("Several steps failed. Finish the form by hand?", "Manual"):
+                    self.manual = True
+            return False
+
+
+def open_browser(ctx: TaskContext, svc, cfg) -> bool:
+    """Start the shared Playwright browser and sign in to IMOS."""
+    ctx.log("Starting the browser...")
+    svc.start()
+    username = cfg.get("imos.username") or ctx.ask("Username", title="Sign in")
+    password = cfg.get("imos.password") or ctx.ask("Password", title="Sign in", secret=True)
+    signed_in = False
+    if username and password:
+        ctx.log("Signing in to IMOS...")
+        signed_in = bool(svc.call(lambda page: _login(page, username, password)))
+    if not signed_in:
+        ctx.pause("Finish signing in, then Continue.", title="Sign in")
+    ctx.ok("Browser ready.")
+    return True
+
+
+def _login(page, username: str, password: str) -> bool:
+    """Legacy perform_login. True when we end up on an IMOS page."""
+    page.set_default_timeout(20000)
+    page.goto(PAYMENT_URL)
+    try:
+        box = page.get_by_role("textbox", name="Username")
+        box.wait_for(state="visible", timeout=15000)
+    except Exception:  # noqa: BLE001 - no login box: already signed in (or page did not load)
+        return "imos.churchofjesuschrist.org" in (page.url or "")
+    box.fill(username)
+    page.get_by_role("button", name="Next").click()
+    page.get_by_role("textbox", name="Password").fill(password)
+    page.get_by_role("button", name="Verify").click()
+    try:
+        page.wait_for_url(re.compile(r"imos\.churchofjesuschrist\.org"), timeout=45000)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@dataclass
+class JournalSpec:
+    description: str
+    lines: list[Line]
+    bank_description: str
+    bank_amount: int   # negative: the credit to the bank account
+
+
+def journal_spec(p: Payment, check_number: str) -> JournalSpec:
+    return JournalSpec(journal_description(p, check_number), p.lines,
+                       bank_line_description(p, check_number), -int(p.total))
+
+
+def fill_journal(ctx: TaskContext, page, cfg, spec: JournalSpec, check_label: str = "") -> int:
+    """Fill the IMOS 'create journal' form and wait while the user reviews and submits it.
+
+    Runs on the browser thread (call through ``svc.call``). Returns the number of steps done by hand.
+    """
+    st = Stepper(ctx)
+    page.set_default_timeout(15000)
+    prefix = str(cfg.get("finance.ledger_prefix") or "1389")
+    bank = (cfg.get("finance.mission_bank_account") or "").strip()
+
+    st.run("open the journal entry page", lambda: page.goto(JOURNAL_URL))
+    st.run("fill the journal description",
+           lambda: page.locator('[maxlength="254"]').first.fill(spec.description[:254]))
+
+    def add_lines():
+        for _ in range(max(len(spec.lines) - 1, 0)):
+            page.get_by_role("button", name="ADD").first.click()
+    st.run("add the journal lines", add_lines)
+
+    for i, ln in enumerate(spec.lines):
+        def fill_line(i=i, ln=ln):
+            if ln.account:
+                label = accounts.get(ln.account).journal_label(prefix)
+                page.locator('[ng-model="line.selectedAccount"]').nth(i).select_option(label=label)
+            page.locator('[ng-model="line.description"]').nth(i).fill(ln.description)
+            page.locator('[ng-model="line.amountDisplayedToUser"]').nth(i).press_sequentially(str(int(ln.amount)))
+        st.run(f"fill journal line {i + 1}", fill_line)
+
+    def fill_bank():
+        if not bank:
+            raise ValueError("bank label is not set")
+        n = len(spec.lines)
+        page.locator('[ng-model="line.selectedAccount"]').nth(n).select_option(label=bank)
+        page.locator('[ng-model="line.description"]').nth(n).fill(spec.bank_description)
+        page.locator('[ng-model="line.amountDisplayedToUser"]').nth(n).press_sequentially(str(int(spec.bank_amount)))
+    st.run("fill the bank line", fill_bank)
+
+    manual_accounts = [i + 1 for i, l in enumerate(spec.lines) if not l.account]
+    extra = (f"\n\nPick the account for lines {manual_accounts}." if manual_accounts else "")
+    ctx.pause(f"Review and submit the journal{(' ' + check_label) if check_label else ''}, then Continue.{extra}",
+              title="Review")
+    return st.failures
+
+
+def _select_payee_type(page) -> None:
+    try:  # React generated id - changes between IMOS releases
+        page.locator('[id="_r_8_"]').select_option(value="ALL", timeout=4000)
+    except Exception:  # noqa: BLE001
+        page.locator("select:has(option[value='ALL'])").first.select_option(value="ALL")
+
+
+def _select_vendor(page, name: str) -> None:
+    pattern = re.compile(re.escape(name), re.IGNORECASE)
+    try:
+        vendor_list = page.locator('(//select[contains(@class, "eden-form-part-input")])[3]')
+        text = vendor_list.locator("option").filter(has_text=pattern).first.text_content(timeout=6000).strip()
+    except Exception:  # noqa: BLE001 - find any select that has a matching option
+        vendor_list = page.locator("select").filter(has=page.locator("option", has_text=pattern)).first
+        text = vendor_list.locator("option").filter(has_text=pattern).first.text_content().strip()
+    vendor_list.select_option(label=text)
+
+
+def _fill_date(page, date_text: str) -> None:
+    d = parse_dmy(date_text)
+    field_ = page.locator('[type="date"]').first
+    try:
+        field_.fill(d.isoformat())
+    except Exception:  # noqa: BLE001 - legacy keystroke method
+        field_.clear()
+        field_.press_sequentially(f"{d.day:02d}")
+        field_.press_sequentially(f"{d.month:02d}")
+        page.keyboard.press("ArrowRight")
+        field_.press_sequentially(str(d.year))
+
+
+def fill_etransfer(ctx: TaskContext, page, cfg, p: Payment) -> int:
+    """Fill the IMOS one-time e-payment form, then wait while the user reviews/submits it."""
+    st = Stepper(ctx)
+    page.set_default_timeout(15000)
+    st.run("open the e-payment page", lambda: page.goto(PAYMENT_URL))
+    st.run("choose 'All my vendors'", lambda: _select_payee_type(page))
+    st.run(f"select the vendor '{p.beneficiary}'", lambda: _select_vendor(page, p.beneficiary))
+    st.run("set the invoice date", lambda: _fill_date(page, p.invoice_date))
+
+    def add_rows():
+        add_button = page.locator('[class="eden-button eden-button--secondary"]').first
+        for _ in range(max(len(p.lines) - 1, 0)):
+            add_button.click()
+    st.run("add the payment lines", add_rows)
+
+    for i, l in enumerate(p.lines):
+        def fill_line(i=i, l=l):
+            acct = accounts.get(l.account).etransfer_label
+            page.locator(f"//table/tbody/tr[{i + 1}]//select").select_option(label=acct)
+            page.locator('[maxlength="30"]').nth(i + 1).fill(l.description)
+            page.locator('//div[text()="XOF"]/preceding-sibling::span/input').nth(i).fill(str(int(l.amount)))
+        st.run(f"fill payment line {i + 1}", fill_line)
+
+    ctx.pause("Review and submit the e-transfer, then Continue.", title="Review")
+    return st.failures
+
+
+# =============================================================================== the whole payment
+class _Skipped(Exception):
+    """A step the user chose to skip (not a failure)."""
+
+
+def _run_step(ctx: TaskContext, res: dict, name: str, fn: Callable[[], Any]) -> bool:
+    try:
+        fn()
+    except TaskCancelled:
+        raise
+    except _Skipped as e:
+        ctx.warn(f"{name} skipped: {e}")
+        res.setdefault("skipped", []).append(name)
+        return False
+    except Exception as e:  # noqa: BLE001
+        ctx.error(f"{name} failed: {e}")
+        res["failed"].append(name)
+        if not ctx.confirm(f"{name} failed.\n\n{e}\n\nContinue?", "Failed"):
+            raise TaskCancelled()
+        return False
+    res["done"].append(name)
+    return True
+
+
+def _ask_check_number(ctx: TaskContext, p: Payment, suggestion: str) -> str:
+    while True:
+        value = ctx.ask(f"Check number for {p.beneficiary} ({fmt_amount(p.total)})", default=suggestion,
+                        title="Check").strip()
+        if value:
+            return value
+        ctx.warn("Check number is required.")
+
+
+def process_payments(ctx: TaskContext, cfg, svc, req: PaymentRequest, store=None) -> list[dict]:
+    """Run every step the user ticked for each payment of the request. Returns one result dict per payment.
+
+    ``store`` is the record store (``app.store``) - needed only for the 'record the check' step."""
+    steps = req.steps
+    if steps.log_db and req.kind != ETRANSFER and store is None:
+        raise RuntimeError("Storage is not available.")
+    is_etransfer = req.kind == ETRANSFER
+    if steps.imos and (svc is None or not svc.alive):
+        raise RuntimeError("Sign in first.")
+    mode = cfg.get("printing.mode", "print")
+    results: list[dict] = []
+    last_number: str | None = None
+    with ExcelPrinter(mode) as printer:
+        for n, p in enumerate(req.payments, 1):
+            ctx.check_cancelled()
+            ctx.progress(n - 1, len(req.payments), f"Payment {n} of {len(req.payments)}")
+            ctx.log(f"--- {p.beneficiary}: {fmt_amount(p.total)} XOF"
+                    + (f" (payment {n}/{len(req.payments)})" if len(req.payments) > 1 else ""))
+            res: dict = {"beneficiary": p.beneficiary, "total": p.total, "check_number": None,
+                         "done": [], "failed": []}
+            results.append(res)
+
+            if steps.print_prf:
+                _run_step(ctx, res, "Print PRF", lambda p=p: print_prf(ctx, cfg, p, printer))
+            if steps.print_check and not is_etransfer:
+                _run_step(ctx, res, "Print check", lambda p=p: print_check(ctx, cfg, p, printer))
+
+            number = None
+            if not is_etransfer and (steps.log_db or steps.imos):
+                number = _ask_check_number(ctx, p, next_check_number(last_number))
+                res["check_number"] = number
+                last_number = number
+
+            if number and steps.log_db:
+                def log_it(p=p, number=number):
+                    try:
+                        duplicate = check_number_exists(store, number)
+                    except TaskCancelled:
+                        raise
+                    except Exception:  # noqa: BLE001 - the duplicate test is advisory only
+                        duplicate = False
+                    if duplicate and not ctx.confirm(
+                            f"Check {number} is already recorded. Record again?", "Duplicate"):
+                        raise _Skipped(f"check {number} is already recorded")
+                    log_check(store, p, number, req.kind)
+                    ctx.log(f"Recorded check {number} ({len(p.lines)} line(s)) in the checks register.")
+                _run_step(ctx, res, "Record check", log_it)
+
+            if steps.imos:
+                if is_etransfer:
+                    _run_step(ctx, res, "Fill e-transfer",
+                              lambda p=p: svc.call(lambda page: fill_etransfer(ctx, page, cfg, p)))
+                else:
+                    spec = journal_spec(p, number)
+                    _run_step(ctx, res, "Fill journal",
+                              lambda spec=spec, number=number: svc.call(
+                                  lambda page: fill_journal(ctx, page, cfg, spec, f"CHQ{number}")))
+            if not res["failed"]:
+                ctx.ok(f"{p.beneficiary}: all steps completed.")
+    ctx.progress(len(req.payments), len(req.payments), "Done")
+    return results
+
+
+def results_text(results: list[dict]) -> str:
+    out = []
+    for r in results:
+        line = f"{r['beneficiary']}  {fmt_amount(r['total'])}"
+        if r.get("check_number"):
+            line += f" (check {r['check_number']})"
+        out.append(line)
+        out.append("   done: " + (", ".join(r["done"]) or "-"))
+        if r.get("skipped"):
+            out.append("   skipped: " + ", ".join(r["skipped"]))
+        if r["failed"]:
+            out.append("   failed: " + ", ".join(r["failed"]))
+    return "\n".join(out)
