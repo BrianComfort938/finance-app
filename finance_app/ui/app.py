@@ -173,7 +173,6 @@ class FinanceApp(tk.Tk):
     def _build_banner(self) -> None:
         self.banner = ttk.Frame(self, style="Banner.TFrame", padding=(10, 0))
         self.banner.pack(fill="x", side="top")
-        ttk.Label(self.banner, text=APP_NAME, style="BannerTitle.TLabel").pack(side="left", padx=(4, 14), pady=6)
         self.menus: dict[str, tk.Menu] = {}
         for name, builder in (("File", self._menu_file), ("Settings", self._menu_settings), ("View", self._menu_view),
                               ("Tasks", self._menu_tasks), ("Records", self._menu_records),
