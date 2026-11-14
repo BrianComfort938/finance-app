@@ -4,14 +4,14 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from ...core import accounts
 from ...core.office import fmt_amount
 from ...tasks import wf_cloud
 from ...tasks import working_fund as wf
-from ...tasks.wf_print import open_map
 from ..base import BaseTab
 from ..table_editor import TableEditor
 from ..wf_charts import BarChart
-from ..widgets import DataTable, StatusLabel, section
+from ..widgets import DataTable, StatusLabel, section, MapPanel
 
 MODES = {"Recorded": "recorded", "All": "all"}
 
@@ -40,7 +40,6 @@ class Tab(BaseTab):
         mbox.bind("<<ComboboxSelected>>", lambda e: self._mode_changed())
         self.refresh_btn = ttk.Button(bar, text="Refresh", style="Accent.TButton", command=self.refresh)
         self.refresh_btn.pack(side="left", padx=10)
-        ttk.Button(bar, text="Map", command=self.open_map).pack(side="left")
         self.status = StatusLabel(bar)
         self.status.pack(side="left", padx=10)
 
@@ -59,6 +58,11 @@ class Tab(BaseTab):
             lbl.grid(row=1, column=i, sticky="w", padx=(0, 30))
             self.card_vals[key] = lbl
 
+        where = section(self, "Map")
+        where.pack(fill="x", pady=(10, 0))
+        self.map = MapPanel(where, height=260)
+        self.map.pack(fill="x")
+
         nb = ttk.Notebook(self)
         nb.pack(fill="both", expand=True, pady=(10, 0))
         self.tables: dict[str, DataTable] = {}
@@ -70,8 +74,10 @@ class Tab(BaseTab):
             f.columnconfigure(0, weight=2)
             f.columnconfigure(1, weight=3)
             f.rowconfigure(0, weight=1)
-            t = DataTable(f, [("label", label, 260), ("count", "Count", 55, "e"),
-                              ("total", "Total", 100, "e")], height=8, money_cols=("total",))
+            cols = ([("key", "Code", 50), ("number", "Number", 80), ("name", "Name", 200)] if key == "account"
+                    else [("label", label, 260)])
+            t = DataTable(f, cols + [("count", "Count", 55, "e"), ("total", "Total", 100, "e")], height=8,
+                          money_cols=("total",))
             t.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
             c = BarChart(f, height=230)
             c.grid(row=0, column=1, sticky="nsew")
@@ -127,10 +133,14 @@ class Tab(BaseTab):
             self.card_vals["count"].configure(text=str(s["recorded_count"]))
             self.card_vals["pending"].configure(
                 text=f"{s['pending_count']} ({fmt_amount(s['pending_total'])})" if mode == "all" else "-")
+            for r in data["breakdowns"].get("account", []):
+                a = accounts.ACCOUNTS.get(r.get("key") or "") if r.get("key") else None
+                r["number"], r["name"] = (a.numbers, a.name) if a else ("", "")
             for key, rows in data["breakdowns"].items():
                 self.tables[key].set_rows(rows, checked=False)
                 chart_rows = rows if key != "date" else rows[-14:]
                 self.charts[key].set_data([(r["label"], r["total"]) for r in chart_rows])
+            self.map.show_points(self._points(data["rows"]))
             self.editor.row_filter = self._period_filter(period)
             self.editor.refresh()
 
@@ -146,15 +156,11 @@ class Tab(BaseTab):
             return
         self.refresh()
 
-    def open_map(self) -> None:
-        rows = (self.data or {}).get("rows") or []
+    @staticmethod
+    def _points(rows: list) -> list[dict]:
         pts = []
         for r in rows:
             loc = r.get("location") or {}
             if isinstance(loc, dict) and isinstance(loc.get("lat"), (int, float)):
-                pts.append({"lat": loc["lat"], "lon": loc["lon"], "accuracy": loc.get("accuracy"),
-                            "label": f"{r.get('beneficiary')} - {fmt_amount(r.get('amount') or 0)} XOF - {r.get('date')}"})
-        if not pts:
-            self.info("No locations.", "Map")
-            return
-        open_map(pts, f"Working fund period {self.period.get()}")
+                pts.append({"lat": loc["lat"], "lon": loc["lon"], "label": r.get("beneficiary") or ""})
+        return pts

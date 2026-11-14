@@ -90,7 +90,7 @@ class Tab(BaseTab):
         ttk.Button(rec, text="Refresh", command=self.refresh).grid(row=7, column=0, sticky="w", pady=(8, 0))
 
         # -- wave accounts --------------------------------------------------------------------
-        wa = section(self, "Wave")
+        wa = section(self, "Wave accounts")
         wa.pack(fill="both", expand=True, pady=(10, 0))
         self.wave_table = DataTable(wa, [("name", "Account", 200), ("opening", "Opening", 100, "e"),
                                          ("in", "In", 100, "e"), ("out", "Out", 100, "e"),

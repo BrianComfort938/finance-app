@@ -131,5 +131,5 @@ def test_export_report(tmp_path):
     ws = load_workbook(p).active
     values = [[c.value for c in row] for row in ws.iter_rows()]
     assert values[0][0] == r.title
-    assert ["Code", "Account", "Name", "Lines", "Total"] in values
+    assert ["Code", "Number", "Name", "Lines", "Total"] in values
     assert values[-1][0] == "Total" and values[-1][4] == 4000

@@ -424,6 +424,11 @@ def combine_bill_images(meter_ids: Sequence[str], out_path: Path, orientation: s
 
 def print_image_silently(image_path: Path) -> None:
     """Send an image to the default printer without a dialog (rotated 90 degrees, fitted to the page)."""
+    from ..core.printing import print_image
+    print_image(image_path, "Bill images", rotate=True)
+
+
+def _unused_print_image_silently(image_path: Path) -> None:  # pragma: no cover - kept for reference
     import win32print
     import win32ui
     from PIL import Image, ImageWin

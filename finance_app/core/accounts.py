@@ -30,8 +30,8 @@ class Account:
 
     @property
     def label(self) -> str:
-        """Label for pick lists: '04 | 400-5862 Rent (Support)'."""
-        return f"{self.code} | {self.numbers} {self.name}"
+        """Text form: '04   400-5862   Rent (Support)' (code, number and name kept apart)."""
+        return f"{self.code}   {self.numbers}   {self.name}"
 
     @property
     def etransfer_label(self) -> str:

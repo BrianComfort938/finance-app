@@ -113,7 +113,7 @@ _TABLES: Sequence[Table] = (
         C("conference_group", "text", "Conference", width=130),
         C("active", "bool", "Active", width=60),
     ), natural_key=("name",), order_by="name"),
-    Table("wave_accounts", "Wave", "Settings", (
+    Table("wave_accounts", "Wave accounts", "Settings", (
         C("name", "text", "Name", required=True, width=160),
         C("phone", "text", "Phone", width=120),
         C("purpose", "text", "Purpose", width=200),
@@ -139,7 +139,7 @@ _TABLES: Sequence[Table] = (
         C("amount", "money", "Amount", required=True, width=95),
         C("account_code", "text", "Account", width=70, ref="accounts"),
         C("method", "choice", "Method", choices=METHODS, width=70),
-        C("wave_account", "text", "Wave", width=110, ref="wave_accounts"),
+        C("wave_account", "text", "Wave account", width=110, ref="wave_accounts"),
         C("notes", "text", "Notes", width=160),
         C("source", "text", "Source", width=80),
         C("cloud_id", "text", "Cloud", width=120, hidden=True),

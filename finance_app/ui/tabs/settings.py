@@ -12,7 +12,7 @@ from ..widgets import DataTable, StatusLabel, section
 
 PAGES: list[tuple[str, str]] = [
     ("mission", "Mission"), ("accounts", "Accounts"), ("apartments", "Apartments"), ("zones", "Zones"),
-    ("wave_accounts", "Wave"), ("vendors", "Vendors"), ("storage", "Storage"),
+    ("wave_accounts", "Wave accounts"), ("vendors", "Vendors"), ("storage", "Storage"),
     ("cloud", "Cloud"), ("logins", "Logins"), ("printing", "Printing"),
     ("amounts", "Amounts"), ("legacy", "Legacy"),
 ]
@@ -346,7 +346,8 @@ class Tab(BaseTab):
         host = ttk.Frame(self.content)
         ttk.Label(host, text=dict(PAGES)[name], font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 6))
         if name in TABLE_PAGES:
-            TableEditor(host, self.app, TABLE_PAGES[name], height=16).pack(fill="both", expand=True)
+            TableEditor(host, self.app, TABLE_PAGES[name], height=16,
+                        edit_accounts=(TABLE_PAGES[name] == "accounts")).pack(fill="both", expand=True)
             return host
         if name == "storage":
             return self._storage_page(host)

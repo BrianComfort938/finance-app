@@ -45,8 +45,8 @@ class Tab(BaseTab):
         self.table = DataTable(self, [
             ("check_number", "Check", 80), ("date", "Date", 90), ("vendor", "Payee", 220),
             ("description", "Description", 300), ("amount", "Amount", 100, "e"),
-            ("account", "Account", 70, "center"), ("type_text", "Type", 80), ("status_text", "Status", 90),
-        ], height=12, money_cols=("amount",), on_select=self._selection_changed)
+            ("account", "Code", 50, "center"), ("type_text", "Type", 80), ("status_text", "Status", 90),
+        ], height=12, money_cols=("amount",), on_select=self._selection_changed, account_cols=("account",))
         self.table.pack(fill="both", expand=True)
 
         # ------------------------------------------------------------------ actions
@@ -79,7 +79,7 @@ class Tab(BaseTab):
         form_row(add, 0, "Check", entry(add, self.n_number, width=14), col=2, sticky="w")
         form_row(add, 1, "Description", entry(add, self.n_desc, width=30))
         form_row(add, 1, "Amount", entry(add, self.n_amount, width=14), col=2, sticky="w")
-        self.n_account = AccountCombo(add, width=30)
+        self.n_account = AccountCombo(add)
         form_row(add, 2, "Account", self.n_account)
         form_row(add, 2, "Status", ttk.Combobox(
             add, textvariable=self.n_status, values=[chk.STATUS_TEXT[s] for s in (chk.DRAFTED, chk.RECEIPTED,

@@ -15,10 +15,11 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable
 
+from ..core import accounts
 from ..store import codec
 from ..store.schema import Column, Table, table as get_table
 from . import theme
-from .widgets import DataTable, StatusLabel
+from .widgets import AccountCombo, DataTable, StatusLabel
 
 BOOL_CHOICES = ("yes", "no")
 
@@ -44,12 +45,14 @@ def display_value(col: Column, v: Any) -> Any:
 class TableEditor(ttk.Frame):
     def __init__(self, parent, app, table_name: str, *, height: int = 16, read_only: bool = False,
                  compact: bool = False, row_filter: Callable[[dict], bool] | None = None,
-                 defaults: dict | None = None):
+                 defaults: dict | None = None, edit_accounts: bool = False):
         super().__init__(parent)
         self.app = app
         self.store = app.store
         self.t: Table = get_table(table_name)
-        self.read_only = read_only or self.t.name == "audit_log"
+        # accounts are only changed in Settings > Accounts
+        self.read_only = (read_only or self.t.name == "audit_log"
+                          or (self.t.name == "accounts" and not edit_accounts))
         self.row_filter = row_filter
         self.defaults = dict(defaults or {})
         self.rows: list[dict] = []
@@ -99,7 +102,12 @@ class TableEditor(ttk.Frame):
     def _build_grid(self, height: int) -> None:
         for w in self.grid_frame.winfo_children():
             w.destroy()
-        cols = [(c.name, c.title, c.width, "e" if c.type in ("money", "int", "float") else "w") for c in self.visible]
+        cols = []
+        for c in self.visible:
+            cols.append((c.name, "Code" if c.ref == "accounts" else c.title, 55 if c.ref == "accounts" else c.width,
+                         "e" if c.type in ("money", "int", "float") else "w"))
+            if c.ref == "accounts":   # show the account's number and name separately
+                cols += [(f"{c.name}__number", "Number", 80, "w"), (f"{c.name}__name", "Name", 200, "w")]
         editable = [] if self.read_only else [c.name for c in self.visible if not c.readonly and c.type != "json"]
         choices = {}
         for c in self.visible:
@@ -171,6 +179,11 @@ class TableEditor(ttk.Frame):
         shown = 0
         for r in self.rows:
             disp = {c.name: display_value(c, r.get(c.name)) for c in self.visible}
+            for c in self.visible:
+                if c.ref == "accounts":
+                    a = accounts.ACCOUNTS.get(r.get(c.name)) if r.get(c.name) else None
+                    disp[f"{c.name}__number"] = a.numbers if a else ""
+                    disp[f"{c.name}__name"] = a.name if a else ""
             if q and not any(q in str(v).lower() for v in disp.values()):
                 continue
             disp["_row"] = r
@@ -204,6 +217,8 @@ class TableEditor(ttk.Frame):
             value = new.strip().lower() in ("yes", "y", "1", "true", "oui")
         if new.strip() == "" and col.type != "text":
             value = None
+        if col.ref == "accounts" and str(new).strip():
+            value = account_code_or_error(new)
         old = row.get(key)
         enc_new = codec.encode_value(col.type, value)   # raises ValueError -> shown, not saved
         if enc_new == codec.encode_value(col.type, old):
@@ -308,6 +323,9 @@ class TableEditor(ttk.Frame):
             for i, r in enumerate(mapped, 1):
                 ctx.check_cancelled()
                 try:
+                    for c in self.t.columns:
+                        if c.ref == "accounts" and r.get(c.name) not in (None, ""):
+                            r[c.name] = account_code_or_error(r[c.name])
                     if key and all(r.get(k) not in (None, "") for k in key):
                         hit = self.store.find_one(self.t.name, **{k: r[k] for k in key})
                         if hit:
@@ -334,6 +352,14 @@ class TableEditor(ttk.Frame):
 
 
 # ---------------------------------------------------------------------- helpers
+def account_code_or_error(value) -> str:
+    """Only accounts from Settings > Accounts are accepted."""
+    code = accounts.code_from_label(str(value))
+    if not accounts.is_valid(code):
+        raise ValueError(f"'{value}' is not an account. Accounts are added in Settings > Accounts.")
+    return code
+
+
 def read_table_file(path: Path) -> list[dict]:
     """Rows of an .xlsx/.csv file as dicts keyed by the header row."""
     if path.suffix.lower() == ".csv":
@@ -422,6 +448,7 @@ class RecordForm(tk.Toplevel):
         body = sf.inner
         body.columnconfigure(1, weight=1)
         self.vars: dict[str, tk.Variable] = {}
+        self.pickers: dict[str, AccountCombo] = {}
         src = dict(initial or {})
         if record:
             src.update(record)
@@ -431,7 +458,12 @@ class RecordForm(tk.Toplevel):
             ttk.Label(body, text=c.title + (" *" if c.required else "")).grid(row=r, column=0, sticky="nw",
                                                                               padx=(0, 10), pady=3)
             val = src.get(c.name)
-            if c.type == "bool":
+            if c.ref == "accounts":
+                w = AccountCombo(body)
+                w.set_code(str(val or ""))
+                self.pickers[c.name] = w
+                var = w.var
+            elif c.type == "bool":
                 var: tk.Variable = tk.BooleanVar(value=bool(val) if val is not None else c.name == "active")
                 w = ttk.Checkbutton(body, variable=var)
             else:
@@ -441,8 +473,11 @@ class RecordForm(tk.Toplevel):
                     w = ttk.Combobox(body, textvariable=var, values=values, width=40)
                 else:
                     w = ttk.Entry(body, textvariable=var, width=46)
-            if read_only or c.readonly:
+            if (read_only or c.readonly) and not isinstance(w, AccountCombo):
                 w.configure(state="disabled")
+            elif (read_only or c.readonly):
+                w.entry.configure(state="disabled")
+                w.arrow.configure(state="disabled")
             w.grid(row=r, column=1, sticky="w", pady=3)
             self.vars[c.name] = var
             r += 1
@@ -459,7 +494,7 @@ class RecordForm(tk.Toplevel):
     def values(self) -> dict:
         out = {}
         for name, var in self.vars.items():
-            v = var.get()
+            v = self.pickers[name].code if name in self.pickers else var.get()
             col = self.t.column(name)
             if isinstance(v, str):
                 v = v.strip()

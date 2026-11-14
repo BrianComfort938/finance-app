@@ -38,7 +38,7 @@ class Tab(BaseTab):
         mbox = ttk.Combobox(top, textvariable=self.method, values=METHOD_LABELS, state="readonly", width=10)
         mbox.grid(row=1, column=4, sticky="w")
         mbox.bind("<<ComboboxSelected>>", lambda e: self._method_changed())
-        ttk.Label(top, text="Wave").grid(row=2, column=3, sticky="e", padx=(0, 8), pady=3)
+        ttk.Label(top, text="Wave account").grid(row=2, column=3, sticky="e", padx=(0, 8), pady=3)
         self.wave = tk.StringVar()
         self.wave_box = ttk.Combobox(top, textvariable=self.wave, width=22,
                                      postcommand=lambda: self.wave_box.configure(values=wf.wave_account_names(self.store)))

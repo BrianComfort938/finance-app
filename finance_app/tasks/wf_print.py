@@ -25,7 +25,8 @@ def write_html(html_text: str, name: str, folder: Path | None = None) -> Path:
 def output_html(ctx: TaskContext | None, cfg, html_text: str, name: str, *, keep: bool = False) -> str:
     """Print / open / save an HTML page per the printing mode.
 
-    print: Chrome with --kiosk-printing (no dialog) - the file is removed afterwards unless ``keep``
+    print: rendered in the background and sent to the printer (no preview) - the file is removed
+           afterwards unless ``keep``
     open:  the default browser (print from there)
     save:  only written to data/output
     """
@@ -36,21 +37,14 @@ def output_html(ctx: TaskContext | None, cfg, html_text: str, name: str, *, keep
         return f"opened {path.name}"
     if mode == "save":
         return f"saved {path}"
-    from ..core.browser import chrome_driver, safe_quit
-    driver = chrome_driver(cfg, kiosk_printing=True)
-    try:
-        driver.get(path.resolve().as_uri())
-        time.sleep(1.2)
-        driver.execute_script("window.print();")
-        time.sleep(3)                              # give the spooler time before Chrome closes
-    finally:
-        safe_quit(driver)
+    from ..core.printing import print_html
+    printer = print_html(cfg, path, name.replace("_", " "))
     if not keep:
         try:
             path.unlink()
         except OSError:
             pass
-    return "sent to the printer"
+    return f"printed on {printer}"
 
 
 def signature_svg(sig: Any, height: int = 110) -> str:

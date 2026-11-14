@@ -158,26 +158,322 @@ class DateEntry(ttk.Frame):
         self.var.set(d.strftime("%d/%m/%Y"))
 
 
-class AccountCombo(ttk.Combobox):
-    """Pick list of account codes. ``.code`` gives the two digit code."""
+class AccountCombo(ttk.Frame):
+    """Account search: type a short code, account number or name, then pick from the list.
+
+    Only accounts defined in Settings can be chosen - anything else is rejected and the previous
+    choice comes back. The chosen account shows its code, number and name separately.
+    ``.code`` / ``.set_code()`` / ``.get()`` / ``.set()`` and the ``<<ComboboxSelected>>`` event work
+    like the old combobox.
+    """
+
+    MAX_ROWS = 10
 
     def __init__(self, parent, width: int = 48, **kw):
-        super().__init__(parent, values=accounts.labels(), width=width,
-                         postcommand=lambda: self.configure(values=accounts.labels()), **kw)
+        super().__init__(parent)
+        self._code = ""
+        self.var = tk.StringVar()
+        self.entry = ttk.Entry(self, textvariable=self.var, width=10)
+        self.entry.pack(side="left")
+        self.arrow = self.entry          # kept for callers that disable the picker
+        self.number_lbl = ttk.Label(self, width=10)
+        self.number_lbl.pack(side="left", padx=(10, 0))
+        self.name_lbl = ttk.Label(self)
+        self.name_lbl.pack(side="left", padx=(6, 0))
+        self.popup: tk.Toplevel | None = None
+        self.tree: ttk.Treeview | None = None
+        e = self.entry
+        e.bind("<KeyRelease>", self._on_key)
+        e.bind("<Down>", lambda ev: self._move(1))
+        e.bind("<Up>", lambda ev: self._move(-1))
+        e.bind("<Return>", self._on_return)
+        e.bind("<Escape>", self._on_escape)
+        e.bind("<FocusOut>", lambda ev: self.after(180, self._commit_if_left))
+        e.bind("<FocusIn>", lambda ev: e.select_range(0, "end"))
+        e.bind("<ButtonRelease-1>", lambda ev: self._open(self.matches(
+            "" if self.var.get() == self._code else self.var.get())) if self.popup is None else None)
 
+    # -- public --------------------------------------------------------------------
     @property
     def code(self) -> str:
-        text = self.get().strip()
-        if not text:
-            return ""
-        code = accounts.code_from_label(text)
-        return code if accounts.is_valid(code) else ""
+        return self._code
 
     def set_code(self, code: str) -> None:
-        if accounts.is_valid(code):
-            self.set(accounts.get(code).label)
+        code = accounts.code_from_label(code) if code else ""
+        if code and accounts.is_valid(code):
+            self._choose(code, notify=False)
         else:
-            self.set("")
+            self._clear()
+
+    def set(self, value: str) -> None:
+        self.set_code(value or "")
+
+    def get(self) -> str:
+        return accounts.get(self._code).label if self._code and accounts.is_valid(self._code) else ""
+
+    def focus_set(self) -> None:
+        self.entry.focus_set()
+
+    # -- search --------------------------------------------------------------------
+    @staticmethod
+    def _norm(s: str) -> str:
+        import unicodedata
+        s = unicodedata.normalize("NFKD", str(s or "")).encode("ascii", "ignore").decode()
+        return s.lower().strip()
+
+    def matches(self, query: str) -> list:
+        q = self._norm(query)
+        found = []
+        for a in accounts.all_accounts():
+            if not q:
+                found.append((0, a.code, a))
+                continue
+            name = self._norm(a.name)
+            number = f"{a.dept}-{a.acct}"
+            if a.code == q or a.code == q.zfill(2):
+                score = 0
+            elif a.code.startswith(q):
+                score = 1
+            elif q in number or q.replace(" ", "-") in number or q == a.acct:
+                score = 2
+            elif name.startswith(q):
+                score = 3
+            elif any(w.startswith(q) for w in name.replace("(", " ").replace("-", " ").split()):
+                score = 4
+            elif q in name or q in self._norm(a.wf_name):
+                score = 5
+            else:
+                continue
+            found.append((score, a.code, a))
+        return [a for _s, _c, a in sorted(found, key=lambda x: (x[0], x[1]))]
+
+    # -- popup ---------------------------------------------------------------------
+    def toggle(self) -> None:
+        if self.popup is not None:
+            self._close()
+        else:
+            self.entry.focus_set()
+            self._open(self.matches(""))
+
+    def _open(self, items: list) -> None:
+        if self.popup is None:
+            from . import theme as _theme
+            self.popup = tk.Toplevel(self)
+            self.popup.overrideredirect(True)
+            self.popup.transient(self.winfo_toplevel())
+            _theme.track(self.popup)
+            self.tree = ttk.Treeview(self.popup, columns=("code", "number", "name"), show="headings",
+                                     selectmode="browse", height=self.MAX_ROWS)
+            for col, title, w in (("code", "Code", 60), ("number", "Number", 90), ("name", "Name", 300)):
+                self.tree.heading(col, text=title)
+                self.tree.column(col, width=w, stretch=(col == "name"))
+            sb = ttk.Scrollbar(self.popup, orient="vertical", command=self.tree.yview)
+            self.tree.configure(yscrollcommand=sb.set)
+            self.tree.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            self.tree.bind("<ButtonRelease-1>", self._on_click)
+        self.tree.delete(*self.tree.get_children())
+        for a in items:
+            self.tree.insert("", "end", iid=a.code, values=(a.code, a.numbers, a.name))
+        kids = self.tree.get_children()
+        if kids:
+            self.tree.selection_set(kids[0])
+            self.tree.see(kids[0])
+        self.tree.configure(height=max(1, min(self.MAX_ROWS, len(kids))))
+        self.update_idletasks()
+        x, y = self.entry.winfo_rootx(), self.entry.winfo_rooty() + self.entry.winfo_height()
+        self.popup.geometry(f"+{x}+{y}")
+        self.popup.deiconify()
+        self.popup.lift()
+
+    def _close(self) -> None:
+        if self.popup is not None:
+            self.popup.destroy()
+            self.popup = None
+            self.tree = None
+
+    def _move(self, step: int):
+        if self.popup is None:
+            self._open(self.matches(self.var.get() if self.var.get() != self._code else ""))
+            return "break"
+        kids = self.tree.get_children()
+        if not kids:
+            return "break"
+        cur = self.tree.selection()
+        i = kids.index(cur[0]) if cur else -1
+        i = max(0, min(len(kids) - 1, i + step))
+        self.tree.selection_set(kids[i])
+        self.tree.see(kids[i])
+        return "break"
+
+    def _on_key(self, ev) -> None:
+        if ev.keysym in ("Up", "Down", "Return", "Escape", "Tab", "Shift_L", "Shift_R", "Control_L",
+                         "Control_R", "Alt_L", "Alt_R"):
+            return
+        self._open(self.matches(self.var.get()))
+
+    def _on_click(self, _ev) -> None:
+        sel = self.tree.selection() if self.tree is not None else ()
+        if sel:
+            self._choose(sel[0])
+            self.entry.focus_set()
+
+    def _on_return(self, _ev):
+        if self.popup is not None and self.tree is not None and self.tree.selection():
+            self._choose(self.tree.selection()[0])
+        else:
+            self._commit()
+        return "break"
+
+    def _on_escape(self, _ev):
+        if self.popup is not None:
+            self._close()
+            self.var.set(self._code)
+            return "break"
+        return None
+
+    # -- choosing ------------------------------------------------------------------
+    def _commit_if_left(self) -> None:
+        try:
+            focus = self.focus_get()
+        except (tk.TclError, KeyError):
+            focus = None
+        if focus is self.entry:
+            return
+        if self.popup is not None and focus is not None and str(focus).startswith(str(self.popup)):
+            return
+        self._commit()
+
+    def _commit(self) -> None:
+        text = self.var.get().strip()
+        if not text:
+            self._clear(notify=bool(self._code))
+            return
+        if text == self._code:
+            self._close()
+            return
+        found = self.matches(text)
+        if accounts.is_valid(text):
+            self._choose(accounts.code_from_label(text))
+        elif len(found) == 1:
+            self._choose(found[0].code)
+        else:
+            self._close()
+            self.var.set(self._code)      # not an account from Settings: keep the previous choice
+
+    def _choose(self, code: str, notify: bool = True) -> None:
+        a = accounts.get(code)
+        self._code = a.code
+        self.var.set(a.code)
+        self.number_lbl.configure(text=a.numbers)
+        self.name_lbl.configure(text=a.name)
+        self._close()
+        if notify:
+            self.event_generate("<<ComboboxSelected>>")
+
+    def _clear(self, notify: bool = False) -> None:
+        self._code = ""
+        self.var.set("")
+        self.number_lbl.configure(text="")
+        self.name_lbl.configure(text="")
+        self._close()
+        if notify:
+            self.event_generate("<<ComboboxSelected>>")
+
+
+class HoverZoom:
+    """While the pointer is on a thumbnail, show a large copy of the image over the window
+    (on the half of the window away from the thumbnail). No extra window opens."""
+
+    def __init__(self, root: tk.Misc):
+        self.root = root.winfo_toplevel()
+        self.label: tk.Label | None = None
+        self._photo = None
+
+    def attach(self, widget: tk.Widget, data) -> None:
+        """``data``: image bytes, a PIL image, or a function returning either."""
+        widget.bind("<Enter>", lambda e: self.show(widget, data), add="+")
+        widget.bind("<Leave>", lambda e: self.hide(), add="+")
+        widget.bind("<Destroy>", lambda e: self.hide(), add="+")
+
+    def show(self, widget: tk.Widget, data) -> None:
+        import io
+        from PIL import Image, ImageTk
+        try:
+            src = data() if callable(data) else data
+            img = src if isinstance(src, Image.Image) else Image.open(io.BytesIO(src))
+            img = img.copy()
+            img.load()
+        except Exception:  # noqa: BLE001 - not an image
+            return
+        root = self.root
+        rw, rh = root.winfo_width(), root.winfo_height()
+        img.thumbnail((int(rw * 0.55), int(rh * 0.85)))
+        self._photo = ImageTk.PhotoImage(img)
+        if self.label is None or not self.label.winfo_exists():
+            from . import theme as _theme
+            self.label = tk.Label(root, borderwidth=1, relief="solid", background=_theme.color("surface"))
+        self.label.configure(image=self._photo)
+        wx = widget.winfo_rootx() - root.winfo_rootx()
+        x = 12 if wx > rw / 2 else rw - img.width - 14
+        y = max(8, min(rh - img.height - 8, 56))
+        self.label.place(x=x, y=y)
+        self.label.lift()
+
+    def hide(self) -> None:
+        if self.label is not None:
+            try:
+                self.label.place_forget()
+            except tk.TclError:
+                pass
+
+
+class MapPanel(ttk.Frame):
+    """OpenStreetMap view with markers, shown inline (tkintermapview). Falls back to a message."""
+
+    def __init__(self, parent, height: int = 220, **kw):
+        super().__init__(parent, **kw)
+        self.map = None
+        self._markers: list = []
+        self.empty = ttk.Label(self, text="No location")
+        try:
+            import tkintermapview
+            self.map = tkintermapview.TkinterMapView(self, height=height, corner_radius=0)
+            self.map.set_tile_server("https://a.tile.openstreetmap.org/{z}/{x}/{y}.png", max_zoom=19)
+            try:
+                self.map.user_agent = "FinanceApp"
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception:  # noqa: BLE001 - package missing / no network
+            self.map = None
+        self.show_points([])
+
+    def show_points(self, points: list[dict], zoom: int = 15) -> None:
+        """points: [{'lat', 'lon', 'label'}]. Empty -> 'No location'."""
+        pts = [p for p in points if isinstance(p.get("lat"), (int, float)) and isinstance(p.get("lon"), (int, float))]
+        if self.map is not None:
+            for m in self._markers:
+                try:
+                    m.delete()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._markers = []
+        if not pts or self.map is None:
+            if self.map is not None:
+                self.map.pack_forget()
+            self.empty.pack(anchor="w")
+            return
+        self.empty.pack_forget()
+        self.map.pack(fill="both", expand=True)
+        for p in pts:
+            self._markers.append(self.map.set_marker(p["lat"], p["lon"], text=str(p.get("label") or "")[:30]))
+        if len(pts) == 1:
+            self.map.set_position(pts[0]["lat"], pts[0]["lon"])
+            self.map.set_zoom(zoom)
+        else:
+            lats, lons = [p["lat"] for p in pts], [p["lon"] for p in pts]
+            pad = 0.002
+            self.map.fit_bounding_box((max(lats) + pad, min(lons) - pad), (min(lats) - pad, max(lons) + pad))
 
 
 # --------------------------------------------------------------------------- tables
@@ -192,9 +488,18 @@ class DataTable(ttk.Frame):
                  editable: Iterable[str] = (), on_edit: Callable[[str, str, str], str | None] | None = None,
                  on_select: Callable[[], None] | None = None, on_double_click: Callable[[str], None] | None = None,
                  selectmode: str = "extended", on_check_change: Callable[[], None] | None = None,
-                 money_cols: Iterable[str] = (), choices: dict | None = None):
+                 money_cols: Iterable[str] = (), choices: dict | None = None,
+                 account_cols: Iterable[str] = ()):
         super().__init__(parent)
         self.choices = dict(choices or {})   # key -> list of values, or a function returning one
+        self.account_cols = set(account_cols)  # account-code columns: Number and Name shown beside them
+        cols_in = []
+        for c in columns:
+            c = c if len(c) == 4 else (*c, "w")
+            cols_in.append(c)
+            if c[0] in self.account_cols:
+                cols_in += [(f"{c[0]}__number", "Number", 80, "w"), (f"{c[0]}__name", "Name", 200, "w")]
+        columns = cols_in
         self.columns = [c if len(c) == 4 else (*c, "w") for c in columns]
         self.keys = [c[0] for c in self.columns]
         self.checkable = checkable
@@ -252,6 +557,13 @@ class DataTable(ttk.Frame):
         return str(value)
 
     def _values(self, row: dict, checked: bool) -> list[str]:
+        if self.account_cols:
+            row = dict(row)
+            for key in self.account_cols:
+                code = row.get(key)
+                a = accounts.ACCOUNTS.get(str(code)) if code not in (None, "") else None
+                row.setdefault(f"{key}__number", a.numbers if a else "")
+                row.setdefault(f"{key}__name", a.name if a else "")
         vals = [self._display(k, row.get(k)) for k in self.keys]
         return ([CHECK_ON if checked else CHECK_OFF] + vals) if self.checkable else vals
 
@@ -447,7 +759,7 @@ class LineItemsEditor(ttk.Frame):
         ttk.Label(row, text="Account").grid(row=2, column=1, sticky="w", padx=(8, 0))
         self.e_amt = ttk.Entry(row, textvariable=self.amount, width=16)
         self.e_amt.grid(row=3, column=0, sticky="w")
-        self.acct = AccountCombo(row, width=30)
+        self.acct = AccountCombo(row)
         self.acct.grid(row=3, column=1, sticky="ew", padx=(8, 0))
         ttk.Button(row, text="Add", style="Accent.TButton", command=self.add_from_inputs).grid(
             row=3, column=2, padx=(8, 0))
@@ -456,8 +768,8 @@ class LineItemsEditor(ttk.Frame):
             w.bind("<Return>", lambda e: self.add_from_inputs())
 
         self.table = DataTable(self, [("description", "Description", 200), ("amount", "Amount", 80, "e"),
-                                      ("account", "Account", 200)], height=height, money_cols=("amount",),
-                               selectmode="browse")
+                                      ("code", "Code", 50), ("number", "Number", 80), ("name", "Name", 180)],
+                               height=height, money_cols=("amount",), selectmode="browse")
         self.table.tree.column("amount", width=90, minwidth=80, stretch=False)
         self.table.pack(fill="both", expand=True, pady=(8, 4))
         foot = ttk.Frame(self)
@@ -494,8 +806,9 @@ class LineItemsEditor(ttk.Frame):
     def add(self, description: str, amount: int, account: str) -> None:
         if self.uppercase:
             description = description.upper()
+        a = accounts.get(account)
         self.table.add_row({"description": description, "amount": int(amount),
-                            "account": accounts.get(account).label, "code": account})
+                            "code": a.code, "number": a.numbers, "name": a.name})
         self._changed()
 
     def remove_selected(self) -> None:

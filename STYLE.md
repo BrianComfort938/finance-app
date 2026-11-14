@@ -38,10 +38,25 @@ Sidebar groups: Payments, Working fund, Utilities, Missionaries, Data, Tools.
 | Reports | Reports |
 | Portal Keep-Alive | Portal |
 
-Settings pages: Mission, Accounts, Apartments, Zones, Wave, Vendors, Storage, Cloud, Logins, Printing,
-Amounts, Legacy.
+Settings pages: Mission, Accounts, Apartments, Zones, Wave accounts, Vendors, Storage, Cloud, Logins,
+Printing, Amounts, Legacy.
+
+"Wave account" (not "Wave") wherever the field means which Wave account.
 
 Mission page people: **Mission president** and **Finance secretary** only (the finance secretary is
 printed on PRFs; mission secretary, finance officer and default requester are gone).
 
 View menu theme choices: Light, Dark, System default.
+
+## Accounts
+- Accounts are created and changed only in Settings > Accounts. Everywhere else an account is chosen
+  with the account search (short code, number or name); anything not in Settings is rejected.
+- Wherever an account is shown, its short code, number and name appear as separate fields/columns.
+
+## Keyboard
+- Every button gets an underlined letter; pressing it (when not typing in a field) presses the button.
+  Esc leaves a field. Review: A Approve, S Save, N Next, R Reject, U Undo.
+
+## Printing
+- Print mode never shows a preview or window; each print is logged as "Printed <form> on <printer>".
+- Photos enlarge on hover inside the window; maps are shown inline by default.

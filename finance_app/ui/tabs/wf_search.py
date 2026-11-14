@@ -41,9 +41,10 @@ class Tab(BaseTab):
         self.status.pack(anchor="w", pady=(6, 0))
         self.table = DataTable(self, [("date", "Date", 90), ("period", "Period", 55), ("beneficiary", "Beneficiary", 190),
                                       ("description", "Description", 280), ("amount", "Amount", 90, "e"),
-                                      ("account_code", "Account", 65), ("method", "Method", 70),
+                                      ("account_code", "Code", 50), ("method", "Method", 70),
                                       ("source", "Source", 70)],
-                               height=9, money_cols=("amount",), on_double_click=self._open)
+                               height=9, money_cols=("amount",), on_double_click=self._open,
+                               account_cols=("account_code",))
         self.table.pack(fill="both", expand=True, pady=(4, 8))
 
         a = section(self, "Add")
@@ -61,11 +62,11 @@ class Tab(BaseTab):
         ttk.Label(a, text="Beneficiary").grid(row=1, column=0, sticky="w", pady=3)
         ttk.Entry(a, textvariable=self.f_ben, width=30).grid(row=1, column=1, columnspan=3, sticky="w", padx=8)
         ttk.Label(a, text="Account").grid(row=1, column=4, sticky="w", padx=(12, 0))
-        self.f_account = AccountCombo(a, width=40)
+        self.f_account = AccountCombo(a)
         self.f_account.grid(row=1, column=5, sticky="w", padx=8)
         ttk.Label(a, text="Description").grid(row=2, column=0, sticky="w", pady=3)
         ttk.Entry(a, textvariable=self.f_desc, width=60).grid(row=2, column=1, columnspan=3, sticky="ew", padx=8)
-        ttk.Label(a, text="Wave").grid(row=2, column=4, sticky="w", padx=(12, 0))
+        ttk.Label(a, text="Wave account").grid(row=2, column=4, sticky="w", padx=(12, 0))
         self.f_wave_box = ttk.Combobox(a, textvariable=self.f_wave, width=22,
                                        postcommand=lambda: self.f_wave_box.configure(values=wf.wave_account_names(self.store)))
         self.f_wave_box.grid(row=2, column=5, sticky="w", padx=8)

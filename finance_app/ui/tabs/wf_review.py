@@ -10,10 +10,9 @@ from ...core import accounts
 from ...core.office import fmt_amount
 from ...tasks import wf_cloud
 from ...tasks import working_fund as wf
-from ...tasks.wf_print import open_map
 from .. import theme
 from ..base import BaseTab
-from ..widgets import AccountCombo, DataTable, DateEntry, StatusLabel, section
+from ..widgets import AccountCombo, DataTable, DateEntry, HoverZoom, MapPanel, StatusLabel, section
 
 METHOD_CHOICES = list(wf.METHODS.values())
 THUMB = (140, 140)
@@ -63,17 +62,33 @@ class Tab(BaseTab):
         left = ttk.Frame(panes)
         panes.add(left, weight=2)
         self.list = DataTable(left, [("date", "Date", 85), ("beneficiary", "Beneficiary", 160),
-                                     ("amount", "Amount", 85, "e"), ("account", "Account", 60),
+                                     ("amount", "Amount", 85, "e"), ("account", "Code", 45),
+                                     ("number", "Number", 75), ("acct_name", "Name", 150),
                                      ("method", "Method", 60), ("source", "Source", 60)],
-                              height=14, selectmode="browse", money_cols=("amount",), on_select=self._selected)
+                              height=6, selectmode="browse", money_cols=("amount",), on_select=self._selected)
+        for key, width in (("date", 80), ("beneficiary", 120), ("amount", 75), ("account", 40), ("number", 70),
+                           ("method", 55), ("source", 50)):
+            self.list.tree.column(key, width=width, minwidth=width, stretch=False)
+        self.list.tree.column("acct_name", width=150, minwidth=80, stretch=True)
         self.list.pack(fill="both", expand=True)
         self.count_lbl = ttk.Label(left)
         self.count_lbl.pack(anchor="w", pady=(4, 0))
+        where = section(left, "Map")
+        where.pack(fill="both", pady=(8, 0))
+        self.loc_lbl = ttk.Label(where)
+        self.loc_lbl.pack(anchor="w", pady=(0, 4))
+        self.map = MapPanel(where, height=250)
+        self.map.pack(fill="both", expand=True)
 
         right = ttk.Frame(panes, padding=(10, 0, 0, 0))
-        panes.add(right, weight=3)
+        panes.add(right, weight=2)
+        self.zoom = HoverZoom(self)
         self._build_detail(right)
-        self._bind_keys()
+        self.shortcut("a", self.approve_btn)
+        self.shortcut("s", self.approve_np_btn)
+        self.shortcut("n", self.next_btn)
+        self.shortcut("r", self.reject_btn)
+        self.shortcut("u", self.undo_btn)
         self.on_show()
 
     # ------------------------------------------------------------------ layout
@@ -94,12 +109,12 @@ class Tab(BaseTab):
         ttk.Label(f, text="Method").grid(row=2, column=0, sticky="w", pady=3)
         ttk.Combobox(f, textvariable=self.v_method, values=METHOD_CHOICES, state="readonly", width=18).grid(
             row=2, column=1, sticky="w", padx=(8, 0))
-        ttk.Label(f, text="Wave").grid(row=2, column=2, sticky="e", padx=(12, 6))
+        ttk.Label(f, text="Wave account").grid(row=2, column=2, sticky="e", padx=(12, 6))
         self.wave_box = ttk.Combobox(f, textvariable=self.v_wave, width=20,
                                      postcommand=lambda: self.wave_box.configure(values=wf.wave_account_names(self.store)))
         self.wave_box.grid(row=2, column=3, sticky="w")
         ttk.Label(f, text="Account").grid(row=3, column=0, sticky="w", pady=3)
-        self.acct = AccountCombo(f, width=46)
+        self.acct = AccountCombo(f)
         self.acct.grid(row=3, column=1, columnspan=3, sticky="ew", padx=(8, 0))
         ttk.Label(f, text="Description").grid(row=4, column=0, sticky="w", pady=3)
         ttk.Entry(f, textvariable=self.v_desc).grid(row=4, column=1, columnspan=3, sticky="ew", padx=(8, 0))
@@ -121,9 +136,10 @@ class Tab(BaseTab):
         self.approve_btn = ttk.Button(act, text="Approve", style="Accent.TButton",
                                       command=lambda: self.approve(True))
         self.approve_btn.pack(side="left")
-        self.approve_np_btn = ttk.Button(act, text="Record", command=lambda: self.approve(False))
+        self.approve_np_btn = ttk.Button(act, text="Save", command=lambda: self.approve(False))
         self.approve_np_btn.pack(side="left", padx=6)
-        ttk.Button(act, text="Skip", command=self.skip).pack(side="left")
+        self.next_btn = ttk.Button(act, text="Next", command=self.skip)
+        self.next_btn.pack(side="left")
         self.reject_btn = ttk.Button(act, text="Reject", style="Danger.TButton", command=self.reject)
         self.reject_btn.pack(side="right")
         self.detail_status = StatusLabel(parent, wraplength=520)
@@ -132,46 +148,18 @@ class Tab(BaseTab):
         att.pack(fill="x", pady=(8, 0))
         self.att_frame = ttk.Frame(att)
         self.att_frame.pack(fill="x")
-        self.loc_row = ttk.Frame(att)
-        self.loc_row.pack(fill="x", pady=(6, 0))
-        self.loc_lbl = ttk.Label(self.loc_row)
-        self.loc_lbl.pack(side="left")
-        self.map_btn = ttk.Button(self.loc_row, text="Map", command=self.open_location)
-        self.map_btn.pack(side="right")
+
 
         sim = section(parent, "Duplicates")
         sim.pack(fill="both", expand=True, pady=(8, 0))
         self.similar = DataTable(sim, [("date", "Date", 85), ("beneficiary", "Beneficiary", 170),
-                                       ("amount", "Amount", 85, "e"), ("account_code", "Account", 60),
+                                       ("amount", "Amount", 85, "e"), ("account_code", "Code", 45),
+                                       ("number", "Number", 75), ("acct_name", "Name", 150),
                                        ("period", "Period", 55), ("match", "Match", 70)],
                                  height=4, money_cols=("amount",))
         self.similar.pack(fill="both", expand=True)
 
         self._show_empty()
-
-    def _bind_keys(self) -> None:
-        top = self.winfo_toplevel()
-        top.bind("<Return>", self._key_approve, add="+")
-        top.bind("<Shift-Return>", lambda e: self._key_approve(e, False), add="+")
-        top.bind("<Delete>", self._key_reject, add="+")
-
-    def _mine(self, e) -> bool:
-        if self.app.current != "wf_review" or self.cur is None:
-            return False
-        w = self.focus_get()
-        return w is not None and str(w).startswith(str(self)) and w.winfo_toplevel() is self.winfo_toplevel()
-
-    def _key_approve(self, e, do_print: bool = True):
-        if self._mine(e) and not isinstance(self.focus_get(), (tk.Text, ttk.Combobox)):
-            self.approve(do_print)
-            return "break"
-        return None
-
-    def _key_reject(self, e):
-        if self._mine(e) and not isinstance(self.focus_get(), (tk.Entry, ttk.Entry, tk.Text, ttk.Combobox)):
-            self.reject()
-            return "break"
-        return None
 
     def on_show(self) -> None:
         self.period_lbl.configure(text=f"Period {wf.current_period(self.cfg) or '-'}")
@@ -216,8 +204,11 @@ class Tab(BaseTab):
         self.list.clear()
         for t in self.queue:
             e = self.edits.get(t.id, {})
+            code = e.get("account_code", t.account_code)
+            a = accounts.ACCOUNTS.get(code) if code else None
             self.list.add_row({"date": (e.get("date_text") or t.date), "beneficiary": e.get("beneficiary", t.beneficiary),
-                               "amount": t.amount, "account": e.get("account_code", t.account_code),
+                               "amount": t.amount, "account": code,
+                               "number": a.numbers if a else "", "acct_name": a.name if a else "",
                                "method": e.get("method", t.method), "source": t.source, "_id": t.id})
         total = sum(t.amount for t in self.queue)
         self.count_lbl.configure(text=f"{len(self.queue)} pending     {fmt_amount(total)}")
@@ -251,9 +242,9 @@ class Tab(BaseTab):
             w.destroy()
 
         self.loc_lbl.configure(text="")
-        self.map_btn.configure(state="disabled")
+        self.map.show_points([])
         self.similar.clear()
-        for b in (self.approve_btn, self.approve_np_btn, self.reject_btn):
+        for b in (self.approve_btn, self.approve_np_btn, self.reject_btn, self.next_btn):
             b.configure(state="disabled")
         self.origin_lbl.configure(text="")
 
@@ -279,7 +270,7 @@ class Tab(BaseTab):
         extra = f"     Account {tx.account_name}" if tx.account_name and not accounts.is_valid(tx.account_code) else ""
         hint = f"     Period {tx.period_hint}" if tx.period_hint else ""
         self.origin_lbl.configure(text=f"{src}     {tx.recorded_at.replace('T', ' ')[:16]}{hint}{extra}")
-        for b in (self.approve_btn, self.approve_np_btn, self.reject_btn):
+        for b in (self.approve_btn, self.approve_np_btn, self.reject_btn, self.next_btn):
             b.configure(state="normal")
         self.detail_status.show("")
         self._show_attachments(tx)
@@ -323,9 +314,9 @@ class Tab(BaseTab):
             ph = _photo(data, THUMB)
             if ph is not None:
                 self._images.append(ph)
-                lbl = tk.Label(fig, image=ph, cursor="hand2", borderwidth=1, relief="solid")
+                lbl = tk.Label(fig, image=ph, borderwidth=1, relief="solid")
                 lbl.pack()
-                lbl.bind("<Button-1>", lambda ev, d=data, c=caption: self._enlarge(d, c))
+                self.zoom.attach(lbl, data)
             else:
                 ttk.Label(fig, text="No preview").pack()
             self._include_box(fig, key, caption, excl)
@@ -353,10 +344,10 @@ class Tab(BaseTab):
         if isinstance(loc.get("lat"), (int, float)):
             acc = f" ({loc.get('accuracy')} m)" if loc.get("accuracy") else ""
             self.loc_lbl.configure(text=f"{loc['lat']:.5f}, {loc['lon']:.5f}{acc}")
-            self.map_btn.configure(state="normal")
+            self.map.show_points([{"lat": loc["lat"], "lon": loc["lon"], "label": tx.beneficiary}])
         else:
-            self.loc_lbl.configure(text="No location")
-            self.map_btn.configure(state="disabled")
+            self.loc_lbl.configure(text="")
+            self.map.show_points([])
 
     def _include_box(self, parent, key: str, caption: str, excl: set) -> None:
         var = tk.BooleanVar(value=key not in excl)
@@ -365,20 +356,6 @@ class Tab(BaseTab):
             (excl.discard if var.get() else excl.add)(key)
 
         ttk.Checkbutton(parent, text=caption, variable=var, command=toggle).pack(anchor="w")
-
-    def _enlarge(self, data: bytes, caption: str) -> None:
-        win = tk.Toplevel(self)
-        win.title(caption)
-        theme.track(win)
-        ph = _photo(data, (int(self.winfo_screenwidth() * 0.8), int(self.winfo_screenheight() * 0.8)))
-        if ph is None:
-            win.destroy()
-            return
-        lbl = tk.Label(win, image=ph)
-        lbl.image = ph
-        lbl.pack()
-        win.bind("<Escape>", lambda e: win.destroy())
-        win.bind("<Button-1>", lambda e: win.destroy())
 
     def _load_zone(self, tx: wf_cloud.PendingTx) -> None:
         store = self.store
@@ -395,8 +372,11 @@ class Tab(BaseTab):
                 self.zone_holder.configure(text="Unavailable")
                 return
             self._images.append(ph)
-            self.zone_holder.configure(image=ph, text="", cursor="hand2")
-            self.zone_holder.bind("<Button-1>", lambda e: self._enlarge(png, "Sheet"))
+            self.zone_holder.configure(image=ph, text="")
+            self.zone_holder.unbind("<Enter>")
+            self.zone_holder.unbind("<Leave>")
+            self.zone_holder.unbind("<Destroy>")
+            self.zoom.attach(self.zone_holder, png)
 
         self.run(task, name="Zone fund sheet", on_success=done, quiet_start=True, show_errors=False)
 
@@ -409,18 +389,14 @@ class Tab(BaseTab):
         def done(rows):
             if self.cur is not tx:
                 return
+            for r in rows:
+                a = accounts.ACCOUNTS.get(r.get("account_code") or "") if r.get("account_code") else None
+                r["number"], r["acct_name"] = (a.numbers, a.name) if a else ("", "")
             self.similar.set_rows(rows, checked=False)
             if any(r["match"] == "both" for r in rows):
                 self.detail_status.show(f"Possible duplicate: {tx.label}", "warn")
 
         self.run(task, name="Duplicate check", on_success=done, quiet_start=True, show_errors=False)
-
-    def open_location(self) -> None:
-        if not self.cur or not self.cur.location:
-            return
-        loc = self.cur.location
-        open_map([{"lat": loc.get("lat"), "lon": loc.get("lon"), "accuracy": loc.get("accuracy"),
-                   "label": self.cur.label}], f"{self.cur.beneficiary} - {self.cur.date}")
 
     def apply_shortcut(self, code: str) -> None:
         if self.cur is None:

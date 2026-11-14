@@ -136,6 +136,9 @@ class ExcelPrinter:
                 f"Could not print through Excel ({e}). Is Excel installed and a default printer set? "
                 f"The filled form was kept at {path}"
             ) from e
+        from .printing import announce, default_printer
+        label = path.stem.split("_", 3)[-1].replace("_", " ")
+        announce(f"Printed {label} on {default_printer()}")
         if self.delete_after_print:
             try:
                 path.unlink()

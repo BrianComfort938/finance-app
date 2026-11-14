@@ -25,6 +25,7 @@ class BaseTab(ttk.Frame):
         self.cfg = app.cfg
         self.runner = app.runner
         self.store = app.store
+        self.shortcuts: dict[str, object] = {}   # key -> button; others get a letter automatically
         self.build()
 
     # -- to override ------------------------------------------------------------
@@ -33,6 +34,10 @@ class BaseTab(ttk.Frame):
 
     def on_show(self) -> None:
         """Called every time the tab is opened."""
+
+    def shortcut(self, key: str, button) -> None:
+        """Press ``key`` (when not typing in a field) to press ``button``; its letter is underlined."""
+        self.shortcuts[key.lower()] = button
 
     def on_close(self) -> None:
         """Called when the application is closing (stop browsers, etc.)."""

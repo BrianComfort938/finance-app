@@ -51,7 +51,7 @@ TABS: list[tuple[str, str, str]] = [
 # Settings pages (Settings tab -> select_page(name))
 SETTINGS_PAGES = [
     ("mission", "Mission"), ("accounts", "Accounts"), ("apartments", "Apartments"),
-    ("zones", "Zones"), ("wave_accounts", "Wave"), ("vendors", "Vendors"), None,
+    ("zones", "Zones"), ("wave_accounts", "Wave accounts"), ("vendors", "Vendors"), None,
     ("storage", "Storage"), ("cloud", "Cloud"), ("logins", "Logins"),
     ("printing", "Printing"), ("amounts", "Amounts"), ("legacy", "Legacy"),
 ]
@@ -88,6 +88,8 @@ class FinanceApp(tk.Tk):
         self.bridge.log_sink = self._append_log
         self.bridge.progress_sink = self._set_progress
         self.playwright = PlaywrightService()   # shared IMOS browser (payments + journals); started on demand
+        from ..core import printing
+        printing.set_sink(lambda msg: self.bridge.log(msg, "ok"))
 
         self.store_error = ""
         self.store = store or self._open_store()
@@ -118,6 +120,11 @@ class FinanceApp(tk.Tk):
         self.bind_all("<F5>", lambda e: self.refresh_current())
         self.bind_all("<Control-comma>", lambda e: self.open("tab:settings"))
         self.bind_all("<Control-e>", lambda e: self.open("tab:data_editor"))
+        self._shortcut_map: dict[str, dict] = {}
+        self.bind_all("<KeyPress>", self._on_shortcut_key, add="+")
+        for cls in ("TEntry", "TCombobox", "Text", "TSpinbox"):
+            self.bind_class(cls, "<Escape>", self._leave_field, add="+")
+        self.after(1500, self._rescan_shortcuts)
         self.store.subscribe(lambda t: self.bridge.post(self._update_storage_status))
         self.show_tab("home")
         self._update_storage_status()
@@ -387,7 +394,84 @@ class FinanceApp(tk.Tk):
                 tab.on_show()
             except Exception:  # noqa: BLE001
                 self._append_log(traceback.format_exc(), "debug")
+            self._scan_shortcuts(module)
         return tab
+
+    # ------------------------------------------------------------------ keyboard shortcuts
+    _TYPING = ("Entry", "TEntry", "Text", "TCombobox", "Spinbox", "TSpinbox", "Listbox")
+
+    def _scan_shortcuts(self, module: str) -> None:
+        """Give every button of a tab a letter (its own if the tab chose one) and underline it."""
+        tab = self.tabs.get(module)
+        if tab is None:
+            return
+        used: dict[str, ttk.Button] = {}
+        for key, btn in getattr(tab, "shortcuts", {}).items():
+            try:
+                text = str(btn.cget("text"))
+                btn.configure(underline=text.lower().find(key))
+                used[key] = btn
+            except tk.TclError:
+                pass
+        chosen = set(used.values())
+
+        def walk(w):
+            for child in w.winfo_children():
+                if isinstance(child, ttk.Button) and child not in chosen:
+                    yield child
+                elif isinstance(child, tk.Toplevel):
+                    continue
+                yield from walk(child)
+
+        for btn in walk(tab):
+            try:
+                text = str(btn.cget("text") or "")
+            except tk.TclError:
+                continue
+            prev = getattr(btn, "_shortcut_key", None)
+            letters = ([prev] if prev else []) + [c.lower() for c in text if c.isalpha()]
+            key = next((k for k in letters if k and k not in used and k in text.lower()), None)
+            if key is None:
+                btn.configure(underline=-1)
+                continue
+            btn._shortcut_key = key
+            btn.configure(underline=text.lower().find(key))
+            used[key] = btn
+        self._shortcut_map[module] = used
+
+    def _rescan_shortcuts(self) -> None:
+        if self.current:
+            try:
+                self._scan_shortcuts(self.current)
+            except Exception:  # noqa: BLE001
+                pass
+        self.after(1500, self._rescan_shortcuts)
+
+    def _on_shortcut_key(self, event):
+        if event.state & 0x0004 or event.state & 0x20000 or event.state & 0x0008:   # Ctrl / Alt
+            return None
+        ch = (event.char or "").lower()
+        if not ch.isalpha() or len(ch) != 1:
+            return None
+        w = self.focus_get()
+        if w is not None and (w.winfo_toplevel() is not self or w.winfo_class() in self._TYPING):
+            return None
+        btn = self._shortcut_map.get(self.current or "", {}).get(ch)
+        if btn is None:
+            return None
+        try:
+            if btn.winfo_viewable() and "disabled" not in btn.state():
+                btn.invoke()
+                return "break"
+        except tk.TclError:
+            pass
+        return None
+
+    def _leave_field(self, event):
+        """Esc in a field hands the keyboard back to the shortcuts."""
+        if event.widget.winfo_toplevel() is self:
+            self.focus_set()
+        return None
 
     def open(self, target: str) -> None:
         """'tab:<module>', 'settings:<page>', 'editor:<table>', 'report:<name>'."""
@@ -518,8 +602,10 @@ class FinanceApp(tk.Tk):
         return "break"
 
     def _shortcuts(self) -> None:
-        messagebox.showinfo("Shortcuts", "Ctrl+Z  Undo\nF5  Refresh\nCtrl+E  Data Editor\nCtrl+,  Settings\n"
-                            "Delete  Delete\nEnter  Open", parent=self)
+        lines = [f"{k.upper()}  {str(b.cget('text'))}" for k, b in
+                 sorted(self._shortcut_map.get(self.current or "", {}).items())]
+        messagebox.showinfo("Shortcuts", "\n".join(lines + ["", "Esc  Leave a field", "Ctrl+Z  Undo", "F5  Refresh",
+                                                         "Ctrl+E  Data Editor", "Ctrl+,  Settings"]), parent=self)
 
     # ------------------------------------------------------------------ log / progress
     def _append_log(self, message: str, level: str = "info") -> None:

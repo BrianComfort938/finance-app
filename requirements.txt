@@ -17,3 +17,4 @@ psycopg[binary]
 pymongo
 PyMuPDF
 mongomock
+tkintermapview

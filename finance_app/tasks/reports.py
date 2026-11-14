@@ -164,7 +164,7 @@ def expenses_by_account(transactions: list[dict], accounts: list[dict], period: 
     sub = " | ".join(x for x in (f"Period {want}" if want else "", _range_text(date_from, date_to)) if x)
     return Report(
         "expenses_by_account", REPORT_TITLES["expenses_by_account"],
-        [("code", "Code", 60, "w", "text"), ("numbers", "Account", 90, "w", "text"),
+        [("code", "Code", 60, "w", "text"), ("numbers", "Number", 90, "w", "text"),
          ("name", "Name", 320, "w", "text"), ("count", "Lines", 60, "e", "int"),
          ("total", "Total", 120, "e", "money")],
         rows, {"code": "Total", "count": sum(r["count"] for r in rows), "total": total},
@@ -204,7 +204,8 @@ def monthly_expenses(transactions: list[dict], accounts: list[dict], year: str =
                   f"Year {year}" if year else "All")
 
 
-def check_register(checks: list[dict], status: str = "", date_from: str = "", date_to: str = "") -> Report:
+def check_register(checks: list[dict], status: str = "", date_from: str = "", date_to: str = "",
+                   accounts_list: list[dict] | None = None) -> Report:
     rows = []
     by_status: dict[str, int] = {}
     for c in checks:
@@ -219,13 +220,18 @@ def check_register(checks: list[dict], status: str = "", date_from: str = "", da
                      "status": c.get("status") or "", "journal_ref": c.get("journal_ref") or ""})
         st = c.get("status") or "(none)"
         by_status[st] = by_status.get(st, 0) + _amt(c.get("amount"))
+    for r in rows:
+        a = _accounts_map(accounts_list).get(_norm_code(r.get("account_code"))) if accounts_list else None
+        r["account_number"] = f"{a.get('dept_id', '')}-{a.get('account', '')}" if a else ""
+        r["account_name"] = (a or {}).get("name", "")
     rows.sort(key=lambda r: (r["date"], str(r["check_number"])))
     sub = " | ".join(x for x in (f"Status: {status}" if status else "", _range_text(date_from, date_to)) if x)
     return Report(
         "check_register", REPORT_TITLES["check_register"],
         [("date", "Date", 90, "w", "text"), ("check_number", "Check", 80, "w", "text"),
          ("vendor", "Payee", 200, "w", "text"), ("description", "Description", 240, "w", "text"),
-         ("amount", "Amount", 110, "e", "money"), ("account_code", "Account", 70, "w", "text"),
+         ("amount", "Amount", 110, "e", "money"), ("account_code", "Code", 60, "w", "text"),
+         ("account_number", "Number", 90, "w", "text"), ("account_name", "Name", 200, "w", "text"),
          ("payment_type", "Type", 80, "w", "text"), ("status", "Status", 80, "w", "text"),
          ("journal_ref", "Journal", 90, "w", "text")],
         rows, {"date": "Total", "check_number": f"{len(rows)} checks", "amount": sum(r["amount"] for r in rows)},
@@ -415,7 +421,7 @@ def run_report(store, key: str, params: dict | None = None, default_start: int =
     if key == "monthly_expenses":
         return monthly_expenses(store.list("transactions"), store.list("accounts"), p.get("year", ""))
     if key == "check_register":
-        return check_register(store.list("checks"), p.get("status", ""), df, dto)
+        return check_register(store.list("checks"), p.get("status", ""), df, dto, store.list("accounts"))
     if key == "wave_cash":
         return wave_cash(store.list("cash_counts"), store.list("wave_accounts"), store.list("wave_transfers"),
                          store.list("transactions"))
