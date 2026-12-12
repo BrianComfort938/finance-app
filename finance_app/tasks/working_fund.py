@@ -75,6 +75,30 @@ def period_transactions(store, period: Any, include_voided: bool = False) -> lis
                       filter=lambda r: same_period(r.get("period"), period))
 
 
+def ensure_numbers(store) -> int:
+    """Number the transactions recorded before numbers existed, oldest first. Returns how many."""
+    with store._lock:                       # no new transaction can take a number meanwhile
+        rows = store.list("transactions", include_voided=True)
+        missing = [r for r in rows if not r.get("number")]
+        if not missing:
+            return 0
+        top = max((int(r["number"]) for r in rows if r.get("number")), default=0)
+        missing.sort(key=lambda r: (str(r.get("recorded_at") or r.get("date") or ""), str(r.get("created_at") or "")))
+        changes = {}
+        for r in missing:
+            top += 1
+            changes[r["id"]] = {"number": top}
+        return store.bulk_update("transactions", changes, note="transaction numbers")
+
+
+def number_text(n: Any) -> str:
+    """The transaction number as printed: 42 -> '0042'."""
+    try:
+        return f"{int(n):04d}"
+    except (TypeError, ValueError):
+        return ""
+
+
 def known_periods(store, cfg) -> list[str]:
     seen = {current_period(cfg)} if current_period(cfg) else set()
     for r in store.list("fund_periods"):
@@ -245,10 +269,14 @@ def validate_request(req: PaymentRequest, for_paper: bool = False) -> None:
         raise ValueError(f"The form holds {MAX_PAPER_LINES} lines.")
 
 
-def paper_cells(req: PaymentRequest) -> dict[str, Any]:
-    """Cell map for templates/working_fund/template.xlsx (same cells as the legacy script)."""
+def paper_cells(req: PaymentRequest, numbers: Iterable[Any] = ()) -> dict[str, Any]:
+    """Cell map for templates/working_fund/template.xlsx (same cells as the legacy script).
+    ``numbers`` = the transaction numbers of the saved lines, printed top right (F1)."""
     date_text = req.date.strftime("%Y-%m-%d")
     cells: dict[str, Any] = {"B1": req.beneficiary, "A2": PAPER_METHOD[req.method], "D2": date_text, "A16": date_text}
+    nums = sorted(int(n) for n in numbers if n)
+    if nums:
+        cells["F1"] = "N° " + number_text(nums[0]) + (f"-{number_text(nums[-1])}" if len(nums) > 1 else "")
     for i, line in enumerate(req.lines):
         cells[f"A{5 + i}"] = accounts.get(line.account).wf_label
         cells[f"B{5 + i}"] = line.description
@@ -257,14 +285,15 @@ def paper_cells(req: PaymentRequest) -> dict[str, Any]:
     return cells
 
 
-def transaction_rows(req: PaymentRequest) -> list[dict]:
-    """One store row per line."""
+def transaction_rows(req: PaymentRequest, printed: bool = False) -> list[dict]:
+    """One store row per line. Printed with the paper form = complete, saved only = waiting."""
     now = dt.datetime.now().replace(microsecond=0)
     return [{
         "date": req.date, "period": norm_period(req.period), "beneficiary": req.beneficiary,
         "description": l.description.strip(), "amount": int(l.amount), "account_code": accounts.get(l.account).code,
         "method": req.method, "wave_account": req.wave_account if req.method == "wave" else "",
         "source": "manual", "recorded_at": now,
+        "receipt_status": "complete" if printed else "waiting", "printed_at": now if printed else None,
     } for l in req.lines]
 
 
@@ -275,26 +304,35 @@ def submit_request(ctx: TaskContext, cfg, store, req: PaymentRequest, do_print: 
         raise ValueError("Tick Print or Save.")
     req.period = req.period or current_period(cfg)
     result: dict[str, Any] = {"saved": False, "printed": False, "period_total": None, "print_error": None, "ids": []}
+    saved_rows: list[dict] = []
     if do_save:
         if not req.period:
             raise ValueError("Set the period first.")
         ctx.log(f"Recording {len(req.lines)} line(s) for {req.beneficiary} ({fmt_amount(req.total)} XOF)...")
-        saved = store.insert_many("transactions", transaction_rows(req))
+        saved_rows = store.insert_many("transactions", transaction_rows(req, printed=do_print))
         result["saved"] = True
-        result["ids"] = [r["id"] for r in saved]
-        ctx.ok(f"Recorded in period {req.period}.")
+        result["ids"] = [r["id"] for r in saved_rows]
+        numbers = ", ".join(number_text(r.get("number")) for r in saved_rows if r.get("number"))
+        ctx.ok(f"Recorded in period {req.period}" + (f" as No. {numbers}." if numbers else "."))
         result["period_total"] = sum(_amount(r) for r in period_transactions(store, req.period))
         ctx.log(f"Period {req.period} expenses so far: {fmt_amount(result['period_total'])} XOF")
     if do_print:
         ctx.check_cancelled()
         ctx.log("Preparing the payment request form...")
         try:
-            msg = render_and_output(cfg, PAPER_TEMPLATE, paper_cells(req), f"wf_request_{req.beneficiary}")
+            msg = render_and_output(cfg, PAPER_TEMPLATE, paper_cells(req, [r.get("number") for r in saved_rows]),
+                                    f"wf_request_{req.beneficiary}")
             result["printed"] = True
             ctx.ok(f"Paper copy {msg}.")
         except Exception as e:  # noqa: BLE001 - the record is already saved
             result["print_error"] = str(e)
             ctx.error(f"Paper copy failed: {e}")
+            for rid in result["ids"]:
+                try:
+                    store.update("transactions", rid, {"receipt_status": "waiting", "printed_at": None},
+                                 undoable=False)
+                except Exception:  # noqa: BLE001
+                    pass
     return result
 
 

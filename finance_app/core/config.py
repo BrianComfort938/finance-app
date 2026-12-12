@@ -88,7 +88,8 @@ DEFAULTS: dict[str, Any] = {
         "soutien_roster": "",
     },
     "browser": {"chromedriver": "", "profile_dir": ""},
-    "printing": {"mode": "print"},          # print | open | save
+    "printing": {"mode": "print",           # print | open | save
+                 "check_pause": True},      # ask for the check to be put in before printing it
     "aws": {
         "region": "eu-north-1",
         "table": "Expenses",

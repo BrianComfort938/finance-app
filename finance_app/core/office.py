@@ -62,9 +62,39 @@ def _safe_name(label: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", label).strip("_") or "document"
 
 
+_US_DATE = re.compile(r"(?<![a-z])m{1,2}[/.-]d{1,2}[/.-]y{2,4}", re.I)
+
+
+def day_first_dates(ws) -> int:
+    """Show month-first date cells (e.g. =TODAY() formatted mm/dd/yy) as dd/mm/yyyy. Returns how many."""
+    n = 0
+    for row in ws.iter_rows():
+        for c in row:
+            fmt = c.number_format or ""
+            if _US_DATE.search(fmt.replace("\\", "")):
+                c.number_format = "dd/mm/yyyy"
+                n += 1
+    return n
+
+
+def apply_page(ws, page: Mapping[str, Any] | None) -> None:
+    """Override the template's page setup: paper (Windows paper code), orientation, top/left margin in mm."""
+    if not page:
+        return
+    if page.get("paper"):
+        ws.page_setup.paperSize = int(page["paper"])
+    if page.get("orientation") in ("portrait", "landscape"):
+        ws.page_setup.orientation = page["orientation"]
+    if page.get("top") is not None:
+        ws.page_margins.top = float(page["top"]) / 25.4
+    if page.get("left") is not None:
+        ws.page_margins.left = float(page["left"]) / 25.4
+
+
 def fill_workbook(template: Path, cells: Mapping[str, Any], label: str = "document",
-                  sheet: str | None = None) -> Path:
-    """Copy ``template`` into data/output with ``cells`` ({'B1': value}) filled in. Returns the new path."""
+                  sheet: str | None = None, page: Mapping[str, Any] | None = None) -> Path:
+    """Copy ``template`` into data/output with ``cells`` ({'B1': value}) filled in. Returns the new path.
+    Dates show day first, and ``page`` (see ``apply_page``) changes the paper and margins."""
     from openpyxl import load_workbook
 
     if not Path(template).exists():
@@ -73,6 +103,8 @@ def fill_workbook(template: Path, cells: Mapping[str, Any], label: str = "docume
     ws = wb[sheet] if sheet else wb.active
     for ref, value in cells.items():
         ws[ref] = value
+    day_first_dates(ws)
+    apply_page(ws, page)
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     out = OUTPUT_DIR / f"{stamp}_{_safe_name(label)}.xlsx"
     wb.save(out)
@@ -112,8 +144,9 @@ class ExcelPrinter:
                 pass
             self._app = None
 
-    def output(self, path: Path, pages: tuple[int, int] | None = (1, 1)) -> str:
-        """Print / open / keep ``path`` according to the mode. Returns a short description."""
+    def output(self, path: Path, pages: tuple[int, int] | None = (1, 1), printer: str = "") -> str:
+        """Print / open / keep ``path`` according to the mode. Returns a short description.
+        ``printer``: send it to this printer instead of the default one."""
         path = Path(path)
         if self.mode == "open":
             os.startfile(str(path))  # noqa: S606 - local file the app just created
@@ -123,13 +156,22 @@ class ExcelPrinter:
         try:
             app = self._excel()
             wb = app.books.open(str(path))
+            previous = None
             try:
+                if printer:
+                    previous = app.api.ActivePrinter
+                    _set_active_printer(app, printer)
                 if pages:
                     wb.api.PrintOut(From=pages[0], To=pages[1])
                 else:
                     wb.api.PrintOut()
                 time.sleep(0.5)  # let the spooler take the job before Excel closes it
             finally:
+                if previous:
+                    try:
+                        app.api.ActivePrinter = previous
+                    except Exception:  # noqa: BLE001
+                        pass
                 wb.close()
         except Exception as e:
             raise RuntimeError(
@@ -138,7 +180,7 @@ class ExcelPrinter:
             ) from e
         from .printing import announce, default_printer
         label = path.stem.split("_", 3)[-1].replace("_", " ")
-        announce(f"Printed {label} on {default_printer()}")
+        announce(f"Printed {label} on {printer or default_printer()}")
         if self.delete_after_print:
             try:
                 path.unlink()
@@ -147,12 +189,29 @@ class ExcelPrinter:
         return f"printed {path.name}"
 
 
+def _set_active_printer(app, name: str) -> None:
+    """Excel wants 'Printer on NeXX:'; try the plain name first, then the ports."""
+    try:
+        app.api.ActivePrinter = name
+        return
+    except Exception:  # noqa: BLE001
+        pass
+    for i in range(100):
+        try:
+            app.api.ActivePrinter = f"{name} on Ne{i:02d}:"
+            return
+        except Exception:  # noqa: BLE001
+            continue
+    raise RuntimeError(f"Printer '{name}' was not found.")
+
+
 def render_and_output(cfg, template: Path, cells: Mapping[str, Any], label: str,
                       printer: ExcelPrinter | None = None, pages: tuple[int, int] | None = (1, 1),
-                      sheet: str | None = None) -> str:
-    """Fill ``template`` and print/open/save it per the printing mode setting."""
-    path = fill_workbook(template, cells, label, sheet)
+                      sheet: str | None = None, page: Mapping[str, Any] | None = None, device: str = "") -> str:
+    """Fill ``template`` and print/open/save it per the printing mode setting.
+    ``page``: paper/margins override (``apply_page``); ``device``: a printer other than the default one."""
+    path = fill_workbook(template, cells, label, sheet, page)
     if printer is not None:
-        return printer.output(path, pages)
+        return printer.output(path, pages, printer=device)
     with ExcelPrinter(cfg.get("printing.mode", "print")) as p:
-        return p.output(path, pages)
+        return p.output(path, pages, printer=device)

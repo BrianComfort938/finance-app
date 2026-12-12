@@ -339,6 +339,21 @@ def check_cells(total: int, kind: str, date: dt.date | None = None, vendor: str 
     return cells
 
 
+def _print_check_side(ctx: TaskContext, cfg, printer: ExcelPrinter, template: str, cells: dict, label: str,
+                      prompt: str) -> None:
+    """Print one side of a utility check on the check printer, after the check is put in (Settings > Printing)."""
+    from ..core.printing import paper_code
+    from .payments import check_printer
+    where = check_printer(cfg) or "the printer"
+    if (cfg.get("printing.mode", "print") == "print" and cfg.get("printing.check_pause", True)
+            and not ctx.confirm(prompt.format(where=where) + "\n\nNo skips it.", "Check")):
+        ctx.warn(f"{label.replace('_', ' ')} not printed.")
+        return
+    code = paper_code(check_printer(cfg), str(cfg.get("printing.check_paper") or ""))
+    render_and_output(cfg, UTILITY_TEMPLATES / template, cells, label, printer,
+                      page={"paper": code} if code else None, device=check_printer(cfg))
+
+
 def check_back_cells(chunk: Sequence[Bill], note: str = "") -> dict[str, Any]:
     cells: dict[str, Any] = {"A3": chunk[0].meter_id}
     if note.strip():
@@ -522,11 +537,11 @@ def create_prf_and_checks(ctx: TaskContext, cfg, bills: Sequence[Bill], kind: st
                 print_bill_images(cfg, [b.meter_id for b in chunk])
             except FileNotFoundError as e:   # no screenshot (bills loaded from the database) - not fatal
                 ctx.warn(str(e))
-            render_and_output(cfg, UTILITY_TEMPLATES / "check_template.xlsx",
-                              check_cells(total, kind, vendor=vendor), f"check_{i}", printer)
-            render_and_output(cfg, UTILITY_TEMPLATES / "check-back-template.xlsx",
-                              check_back_cells(chunk, cfg.get("finance.check_back_note") or ""),
-                              f"checkback_{i}", printer)
+            _print_check_side(ctx, cfg, printer, "check_template.xlsx", check_cells(total, kind, vendor=vendor),
+                              f"check_{i}", f"Put check {i} ({total:,} XOF) in {{where}}, then press Yes to print it.")
+            _print_check_side(ctx, cfg, printer, "check-back-template.xlsx",
+                              check_back_cells(chunk, cfg.get("finance.check_back_note") or ""), f"checkback_{i}",
+                              f"Turn check {i} over and put it back in {{where}}, then press Yes to print the back.")
 
             number = _ask_check_number(ctx, expected, label)
             expected = number + 1

@@ -123,7 +123,7 @@ class FakePrinter:
     def __exit__(self, *a):
         pass
 
-    def output(self, path, pages=None):
+    def output(self, path, pages=None, printer=""):
         FakePrinter.outputs.append(Path(path).name)
         return "printed"
 
@@ -131,7 +131,7 @@ class FakePrinter:
 def test_full_check_flow_records_the_check_in_the_store(app, monkeypatch, tmp_path):
     FakePrinter.outputs.clear()
     monkeypatch.setattr(pay, "ExcelPrinter", FakePrinter)
-    monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None: tmp_path / f"{label}.xlsx")
+    monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None, page=None: tmp_path / f"{label}.xlsx")
     monkeypatch.setattr(dialogs, "ask_text", lambda parent, prompt, default="", title="", secret=False: "1001")
 
     t = tab_of(app, "payments")
@@ -155,10 +155,10 @@ def test_failed_step_keeps_the_form(app, monkeypatch, tmp_path):
         def __init__(self, mode): pass
         def __enter__(self): return self
         def __exit__(self, *a): pass
-        def output(self, path, pages=None): raise RuntimeError("printer offline")
+        def output(self, path, pages=None, printer=""): raise RuntimeError("printer offline")
 
     monkeypatch.setattr(pay, "ExcelPrinter", Offline)
-    monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None: tmp_path / f"{label}.xlsx")
+    monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None, page=None: tmp_path / f"{label}.xlsx")
     monkeypatch.setattr(dialogs, "ask_text", lambda *a, **k: "1")
     t = tab_of(app, "payments")
     t.beneficiary.set("acme")

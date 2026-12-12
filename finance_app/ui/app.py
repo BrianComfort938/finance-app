@@ -98,6 +98,12 @@ class FinanceApp(tk.Tk):
             seed_if_empty(self.store, self.cfg)
         except Exception as e:  # noqa: BLE001
             self.store_error = f"Could not prepare the records store: {e}"
+        self.numbered = 0
+        try:
+            from ..tasks.working_fund import ensure_numbers
+            self.numbered = ensure_numbers(self.store)       # transactions recorded before numbers existed
+        except Exception as e:  # noqa: BLE001
+            logging.getLogger("finance_app").warning("could not number transactions: %s", e)
 
         theme.apply(self, self.cfg.get("view.theme") or "light", int(self.cfg.get("view.font_size") or 10))
         theme.on_change(self._recolor_log)
@@ -130,6 +136,8 @@ class FinanceApp(tk.Tk):
         self._update_storage_status()
         if self.store_error:
             self._append_log(self.store_error, "error")
+        if self.numbered:
+            self._append_log(f"Numbered {self.numbered} transaction(s) recorded before numbers existed.", "ok")
         if background:
             self.after(4000, self._background_start)
 

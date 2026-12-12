@@ -147,8 +147,10 @@ def _load() -> dict[str, Account]:
             code = _norm(r.get("code"))
             if not code:
                 continue
+            name = str(r.get("name") or "").strip()            # the long (IMOS) name is optional:
+            short = str(r.get("wf_name") or "").strip()        # each name stands in for the other
             out[code] = Account(code, str(r.get("dept_id") or ""), str(r.get("account") or ""),
-                                str(r.get("name") or ""), str(r.get("wf_name") or ""),
+                                name or short, short or name,
                                 str(r.get("glbu") or ""), str(r.get("category") or ""))
         _cache = out
         return out

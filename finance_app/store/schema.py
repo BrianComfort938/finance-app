@@ -27,6 +27,7 @@ class Column:
     hidden: bool = False      # hidden in the grid by default
     readonly: bool = False    # not editable in the grid
     help: str = ""
+    auto: bool = False        # int column numbered 1, 2, 3... by the Store when a row is added without one
 
     @property
     def title(self) -> str:
@@ -73,6 +74,7 @@ def C(name: str, type: str = "text", label: str = "", **kw: Any) -> Column:  # n
 
 METHODS = ("cash", "wave", "orange", "check", "transfer", "other")
 CHECK_STATUS = ("drafted", "receipted", "journaled", "void")
+RECEIPT_STATUS = ("waiting", "complete")   # waiting = receipt still to come / record not printed yet
 
 _TABLES: Sequence[Table] = (
     # ------------------------------------------------------------------ settings tables
@@ -81,7 +83,7 @@ _TABLES: Sequence[Table] = (
         C("glbu", "text", "GLBU", width=70),
         C("dept_id", "text", "Dept ID", width=70),
         C("account", "text", "Account", required=True, width=80),
-        C("name", "text", "Name", required=True, width=300),
+        C("name", "text", "Name", width=300),
         C("wf_name", "text", "Short name", width=220),
         C("category", "text", "Category", width=90),
         C("active", "bool", "Active", width=60),
@@ -132,6 +134,7 @@ _TABLES: Sequence[Table] = (
 
     # ------------------------------------------------------------------ working fund
     Table("transactions", "Transactions", "Working fund", (
+        C("number", "int", "No.", width=55, readonly=True, auto=True),
         C("date", "date", "Date", required=True, width=95),
         C("period", "text", "Period", required=True, width=60),
         C("beneficiary", "text", "Beneficiary", required=True, width=180),
@@ -140,6 +143,8 @@ _TABLES: Sequence[Table] = (
         C("account_code", "text", "Account", width=70, ref="accounts"),
         C("method", "choice", "Method", choices=METHODS, width=70),
         C("wave_account", "text", "Wave account", width=110, ref="wave_accounts"),
+        C("receipt_status", "choice", "Receipt", choices=RECEIPT_STATUS, width=75),
+        C("printed_at", "datetime", "Printed", width=125),
         C("notes", "text", "Notes", width=160),
         C("source", "text", "Source", width=80),
         C("cloud_id", "text", "Cloud", width=120, hidden=True),

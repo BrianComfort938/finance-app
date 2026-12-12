@@ -65,6 +65,67 @@ def signature_svg(sig: Any, height: int = 110) -> str:
             f'preserveAspectRatio="xMidYMid meet" style="width:100%;height:{height}px">' + "".join(paths) + "</svg>")
 
 
+def sheet_html(title: str, rows: Iterable[dict], *, meta: Iterable[str] = (), summary: str = "",
+               signers: Iterable[tuple[str, str]] = (), printed_at: dt.datetime | None = None) -> str:
+    """A list of transactions for the paper file (cover sheet / period list), signed at the bottom.
+
+    rows: {number, when, beneficiary, account, description, method, amount, currency}
+    signers: [(role, name)] - one signature box each (e.g. the finance secretary and the mission president)."""
+    esc = html.escape
+    rows = list(rows)
+    total = sum(int(r.get("amount") or 0) for r in rows)
+    cur = next((r.get("currency") for r in rows if r.get("currency")), "XOF") or "XOF"
+    body = []
+    for r in rows:
+        amt = int(r.get("amount") or 0)
+        no = r.get("number")
+        body.append(
+            f"<tr><td class='no'>{esc(f'{int(no):04d}' if str(no or '').isdigit() else str(no or ''))}</td>"
+            f"<td>{esc(str(r.get('when') or ''))}</td><td>{esc(str(r.get('beneficiary') or ''))}</td>"
+            f"<td>{esc(str(r.get('account') or ''))}</td><td>{esc(str(r.get('description') or ''))}</td>"
+            f"<td>{esc(str(r.get('method') or ''))}</td>"
+            f"<td class='amt{' neg' if amt < 0 else ''}'>{amt:,} {esc(str(r.get('currency') or cur))}</td></tr>")
+    printed = (printed_at or dt.datetime.now()).strftime("%Y-%m-%d %H:%M")
+    meta_html = "<br>".join(esc(m) for m in meta if m)
+    sign = "".join(
+        f"<div class='sig'><div class='role'>{esc(role)}</div><div class='name'>{esc(name)}</div>"
+        f"<div class='line'>Signature</div><div class='line'>Date</div></div>" for role, name in signers)
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{esc(title)}</title>
+<style>@page {{ size: A4; margin: 0; }} * {{ box-sizing: border-box; }} html, body {{ margin: 0; }}
+body {{ width: 210mm; padding: 10mm 11mm; font-family: Calibri, Arial, sans-serif; color: #1a2228;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
+.hd {{ display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #2d3c45;
+  padding-bottom: 6px; margin-bottom: 8px; }}
+.hd h1 {{ font-size: 15px; margin: 0; color: #2d3c45; }} .hd .meta {{ text-align: right; font-size: 9px; color: #444; line-height: 1.45; }}
+.range {{ font-size: 11px; margin: 0 0 8px; }}
+table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
+th, td {{ border: 1px solid #b9c0c8; padding: 1px 4px; font-size: 8.5px; line-height: 1.2; text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+th {{ background: #e9edf0; font-size: 7.5px; color: #2d3c45; text-transform: uppercase; }}
+td.no {{ font-weight: bold; }} td.amt, th.amt {{ text-align: right; }} td.neg {{ color: #b3261e; }}
+tbody tr:nth-child(even) td {{ background: #f6f8f9; }}
+tfoot td {{ font-weight: bold; border-top: 2px solid #2d3c45; background: #eef2f4; font-size: 10px; }}
+.signs {{ display: flex; gap: 10mm; margin-top: 10mm; page-break-inside: avoid; break-inside: avoid; }}
+.sig {{ flex: 1; border: 1px solid #2d3c45; padding: 3mm 4mm; font-size: 10px; }}
+.sig .role {{ font-weight: bold; text-transform: uppercase; color: #2d3c45; }}
+.sig .name {{ min-height: 4mm; margin: 1mm 0 2mm; }}
+.sig .line {{ border-top: 1px solid #888; margin-top: 11mm; padding-top: 1mm; font-size: 8px; color: #555; }}</style></head>
+<body><div class="hd"><h1>{esc(title)}</h1><div class="meta">{meta_html}<br>printed {printed}</div></div>
+<p class="range"><b>{len(rows)}</b> transaction{'' if len(rows) == 1 else 's'}{(' &nbsp;|&nbsp; ' + esc(summary)) if summary else ''}</p>
+<table><colgroup><col style="width:34px"><col style="width:84px"><col style="width:140px"><col style="width:150px">
+<col><col style="width:48px"><col style="width:86px"></colgroup>
+<thead><tr><th>No.</th><th>Date</th><th>Beneficiary</th><th>Account</th><th>Description</th><th>Method</th>
+<th class="amt">Amount</th></tr></thead><tbody>{''.join(body)}</tbody>
+<tfoot><tr><td colspan="6" class="amt">TOTAL</td><td class="amt{' neg' if total < 0 else ''}">{total:,} {esc(cur)}</td></tr></tfoot>
+</table>{f'<div class="signs">{sign}</div>' if sign else ''}</body></html>"""
+
+
+def signers(cfg) -> list[tuple[str, str]]:
+    """The two people who sign a cover sheet."""
+    return [("Secrétaire financier", str(cfg.get("mission.finance_secretary") or "")),
+            ("Signature du président", str(cfg.get("mission.president") or ""))]
+
+
 def map_html(points: Iterable[dict], title: str = "Transaction locations") -> str:
     """A Leaflet map (opened in the browser). points: {lat, lon, accuracy?, label}."""
     pts = [{"lat": float(p["lat"]), "lon": float(p["lon"]), "acc": p.get("accuracy"),

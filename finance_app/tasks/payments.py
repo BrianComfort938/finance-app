@@ -176,7 +176,11 @@ def request_summary(req: PaymentRequest) -> str:
 # =============================================================================== Excel cell mappings
 def prf_cells(p: Payment, cfg) -> dict[str, Any]:
     """Cells of templates/payment/prf_template.xlsx (same mapping as the legacy script)."""
-    cells: dict[str, Any] = {"I18": p.beneficiary, "F33": p.invoice_date, "B63": p.requester}
+    try:
+        invoice = parse_dmy(p.invoice_date).strftime("%d/%m/%Y")    # always day first on paper
+    except ValueError:
+        invoice = p.invoice_date
+    cells: dict[str, Any] = {"I18": p.beneficiary, "F33": invoice, "B63": p.requester}
     officer = (cfg.get("mission.finance_secretary") or "").strip()
     if officer:
         cells["B70"] = officer.upper()
@@ -263,8 +267,11 @@ def print_prf(ctx: TaskContext, cfg, p: Payment, printer: ExcelPrinter) -> None:
 
 
 def print_check(ctx: TaskContext, cfg, p: Payment, printer: ExcelPrinter) -> None:
+    if not load_check(ctx, cfg, p.beneficiary):
+        raise _Skipped("the check was not printed")
     ctx.log("Creating the check...")
-    msg = _render(cfg, CHECK_TEMPLATE, check_cells(p), f"check_{p.beneficiary}", printer)
+    path = fill_workbook(CHECK_TEMPLATE, check_cells(p), f"check_{p.beneficiary}", page=check_page(cfg, ctx))
+    msg = printer.output(path, (1, 1), printer=check_printer(cfg))
     ctx.log(f"Check {msg}")
 
 
@@ -273,7 +280,80 @@ def _render(cfg, template, cells, label, printer: ExcelPrinter) -> str:
     return printer.output(path, (1, 1))
 
 
+# =============================================================================== check paper
+def check_printer(cfg) -> str:
+    return str(cfg.get("printing.check_printer") or "").strip()
+
+
+def _mm(cfg, key: str, label: str) -> float | None:
+    raw = str(cfg.get(key) or "").strip().replace(",", ".")
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"Settings > Printing > {label}: enter a number of millimetres.") from None
+    if value < 0:
+        raise ValueError(f"Settings > Printing > {label}: cannot be negative.")
+    return value
+
+
+def check_page(cfg, ctx: TaskContext | None = None) -> dict:
+    """Paper, orientation and margins for the check (Settings > Printing > Checks). Empty = the template's."""
+    from ..core.printing import paper_code
+    page: dict[str, Any] = {"top": _mm(cfg, "printing.check_top", "Top"),
+                            "left": _mm(cfg, "printing.check_left", "Left")}
+    orientation = str(cfg.get("printing.check_orientation") or "").strip().lower()
+    if orientation in ("portrait", "landscape"):
+        page["orientation"] = orientation
+    paper = str(cfg.get("printing.check_paper") or "").strip()
+    if paper:
+        code = paper_code(check_printer(cfg), paper)
+        if code is None:
+            if ctx is not None:
+                ctx.warn(f"Paper '{paper}' is not offered by the check printer; the template's paper is used.")
+        else:
+            page["paper"] = code
+    return page
+
+
+def load_check(ctx: TaskContext, cfg, who: str = "") -> bool:
+    """Ask for the check to be put in the printer (so nothing else prints on it). False = do not print it."""
+    if cfg.get("printing.mode", "print") != "print" or not cfg.get("printing.check_pause", True):
+        return True
+    where = check_printer(cfg) or "the printer"
+    return ctx.confirm(f"Put the check{(' for ' + who) if who else ''} in {where}, then press Yes to print it.\n\n"
+                       "No skips the check.", "Check")
+
+
+def print_test_check(ctx: TaskContext, cfg) -> None:
+    """A sample check (on a check or on plain paper) to line up the paper settings."""
+    sample = Payment("BENEFICIAIRE TEST", [Line("TEST", 123456, "")], today_dmy(), "")
+    with ExcelPrinter(cfg.get("printing.mode", "print")) as printer:
+        try:
+            print_check(ctx, cfg, sample, printer)
+        except _Skipped:
+            ctx.log("Test check not printed.")
+
+
 # =============================================================================== Playwright (IMOS)
+def choose_account(select, label: str, numbers: str) -> None:
+    """Pick an account in an IMOS dropdown: its exact label, else the option that starts with its numbers
+    (so the long account name in Settings does not have to match IMOS word for word, or can be left blank)."""
+    try:
+        select.select_option(label=label, timeout=4000)
+        return
+    except Exception:  # noqa: BLE001 - fall back to the account numbers
+        pass
+    want = " ".join(numbers.split()).lower()
+    for i, text in enumerate(select.locator("option").all_inner_texts()):
+        t = " ".join(str(text).split()).lower()
+        if t.startswith(want) and not t[len(want):len(want) + 1].isdigit():
+            select.select_option(index=i)
+            return
+    raise ValueError(f"No account {numbers} in the IMOS list.")
+
+
 def _short(e: BaseException) -> str:
     text = (str(e) or e.__class__.__name__).strip().splitlines()
     return (text[0] if text else e.__class__.__name__)[:200]
@@ -380,8 +460,9 @@ def fill_journal(ctx: TaskContext, page, cfg, spec: JournalSpec, check_label: st
     for i, ln in enumerate(spec.lines):
         def fill_line(i=i, ln=ln):
             if ln.account:
-                label = accounts.get(ln.account).journal_label(prefix)
-                page.locator('[ng-model="line.selectedAccount"]').nth(i).select_option(label=label)
+                a = accounts.get(ln.account)
+                choose_account(page.locator('[ng-model="line.selectedAccount"]').nth(i), a.journal_label(prefix),
+                               f"{a.ledger(prefix)} {a.dept} {a.acct}")
             page.locator('[ng-model="line.description"]').nth(i).fill(ln.description)
             page.locator('[ng-model="line.amountDisplayedToUser"]').nth(i).press_sequentially(str(int(ln.amount)))
         st.run(f"fill journal line {i + 1}", fill_line)
@@ -450,8 +531,8 @@ def fill_etransfer(ctx: TaskContext, page, cfg, p: Payment) -> int:
 
     for i, l in enumerate(p.lines):
         def fill_line(i=i, l=l):
-            acct = accounts.get(l.account).etransfer_label
-            page.locator(f"//table/tbody/tr[{i + 1}]//select").select_option(label=acct)
+            a = accounts.get(l.account)
+            choose_account(page.locator(f"//table/tbody/tr[{i + 1}]//select"), a.etransfer_label, a.numbers)
             page.locator('[maxlength="30"]').nth(i + 1).fill(l.description)
             page.locator('//div[text()="XOF"]/preceding-sibling::span/input').nth(i).fill(str(int(l.amount)))
         st.run(f"fill payment line {i + 1}", fill_line)

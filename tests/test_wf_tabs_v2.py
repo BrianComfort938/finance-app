@@ -226,3 +226,53 @@ def test_publish_dialog_opens(app, monkeypatch):
     assert wins
     for w in wins:
         w.destroy()
+
+
+# ----------------------------------------------------------------------------- numbers, receipts later, reprint
+def test_transactions_tab_lists_the_period_and_reprints(app, monkeypatch):
+    from finance_app.tasks import wf_records
+    tx(app)
+    tx(app, beneficiary="Soeur Kone", period="006")
+    waiting = tx(app, beneficiary="Driver", receipt_status="waiting")
+    tab = app.show_tab("wf_search")
+    assert pump(app, lambda: len(tab.table) == 2)                 # the current period, newest first
+    rows = [tab.table.row_data(i) for i in tab.table.tree.get_children()]
+    assert [r["number"] for r in rows] == [3, 1]
+    assert "warn" in tab.table.tree.item(tab.table.tree.get_children()[0], "tags")
+    printed = []
+    monkeypatch.setattr(wf_records, "output_html", lambda ctx, cfg, page, name, keep=False: printed.append(page) or "ok")
+    tab.table.tree.selection_set(tab.table.tree.get_children()[0])
+    tab.print_selected()
+    assert pump(app, lambda: app.store.get("transactions", waiting["id"])["receipt_status"] == "complete")
+    assert "0003" in printed[0]
+    tab.all_periods.set(True)
+    tab.search()
+    assert pump(app, lambda: len(tab.table) == 3)
+
+
+def test_data_editor_receipts_print_and_cover(app, monkeypatch, tmp_path):
+    from finance_app.tasks import wf_records
+    from finance_app.ui import receipts
+    rec = tx(app, receipt_status="waiting")
+    tab = app.show_tab("data_editor")
+    ed = tab.editor
+    assert {"receipts", "print", "cover"} <= set(ed.btns)
+    assert pump(app, lambda: len(ed.grid.tree.get_children()) == 1)
+    iid = ed.grid.tree.get_children()[0]
+    assert "warn" in ed.grid.tree.item(iid, "tags")
+    ed.grid.tree.selection_set(iid)
+    photo = tmp_path / "late receipt.png"
+    photo.write_bytes(PNG)
+    monkeypatch.setattr(receipts.filedialog, "askopenfilenames", lambda **k: [str(photo)])
+    dlg = tab.edit_receipts()
+    dlg.add()
+    assert [k for k, _ in wf_records.receipt_items(app.store.get("transactions", rec["id"]))] == ["main"]
+    printed = []
+    monkeypatch.setattr(wf_records, "output_html", lambda ctx, cfg, page, name, keep=False: printed.append(page) or "ok")
+    dlg.print_record()
+    assert pump(app, lambda: app.store.get("transactions", rec["id"])["receipt_status"] == "complete")
+    assert printed and printed[0].count("data:image/png;base64") == 1
+    dlg.destroy()
+    ed.grid.tree.selection_remove(ed.grid.tree.selection())
+    tab.print_cover()                                             # nothing selected: every row shown
+    assert pump(app, lambda: "Cover sheet saved" in log_text(app))

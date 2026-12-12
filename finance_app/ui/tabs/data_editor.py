@@ -10,6 +10,7 @@ from tkinter import filedialog, ttk
 from ...core import accounts
 from ...store.schema import TABLES
 from ..base import BaseTab
+from ..receipts import ReceiptsDialog, print_cover, print_rows
 from ..table_editor import TableEditor
 from ..widgets import DataTable, StatusLabel, section
 
@@ -85,8 +86,31 @@ class Tab(BaseTab):
         top = ttk.Frame(self.panel)
         top.pack(fill="x", pady=(0, 6))
         ttk.Label(top, text=t.label, font=("Segoe UI", 12, "bold")).pack(side="left")
-        self.editor = TableEditor(self.panel, self.app, name, height=18)
+        extra = ()
+        if name == "transactions":
+            extra = (("receipts", "Receipts...", self.edit_receipts), ("print", "Print", self.print_records),
+                     ("cover", "Cover", self.print_cover))
+        self.editor = TableEditor(self.panel, self.app, name, height=18, extra_actions=extra)
         self.editor.pack(fill="both", expand=True)
+
+    # ------------------------------------------------------------------ transactions on paper
+    def edit_receipts(self) -> ReceiptsDialog | None:
+        rows = self.editor.selected_records() if self.editor else []
+        if len(rows) != 1:
+            self.error("Select one transaction.", "Receipts")
+            return None
+        return ReceiptsDialog(self, self.app, rows[0],
+                              on_change=lambda r: self.editor.refresh() if self.editor else None)
+
+    def print_records(self) -> None:
+        rows = self.editor.selected_records() if self.editor else []
+        print_rows(self, self.app, rows, on_done=lambda done: self.editor.refresh() if self.editor else None)
+
+    def print_cover(self) -> None:
+        """A signed cover sheet for the selected transactions, or for every one shown (search first)."""
+        if self.editor is None:
+            return
+        print_cover(self, self.app, self.editor.selected_records() or self.editor.shown_records())
 
     def on_show(self) -> None:
         if self.editor is not None:

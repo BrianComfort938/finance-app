@@ -40,6 +40,46 @@ def default_printer() -> str:
         return "the default printer"
 
 
+def list_printers() -> list[str]:
+    """Names of the printers installed on this computer ([] when they cannot be read)."""
+    try:
+        import win32print
+        flags = win32print.PRINTER_ENUM_LOCAL | win32print.PRINTER_ENUM_CONNECTIONS
+        return sorted({p[2] for p in win32print.EnumPrinters(flags)}, key=str.lower)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def paper_sizes(printer: str = "") -> list[tuple[int, str]]:
+    """[(Windows paper code, name)] the printer offers, e.g. (9, 'A4'). [] when it cannot be read."""
+    try:
+        import win32print
+        name = printer or win32print.GetDefaultPrinter()
+        h = win32print.OpenPrinter(name)
+        try:
+            port = win32print.GetPrinter(h, 2)["pPortName"]
+        finally:
+            win32print.ClosePrinter(h)
+        codes = win32print.DeviceCapabilities(name, port, 2)     # DC_PAPERS
+        names = win32print.DeviceCapabilities(name, port, 16)    # DC_PAPERNAMES
+        return [(int(c), str(n).split("\x00", 1)[0].strip()) for c, n in zip(codes, names)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def paper_code(printer: str, paper: str) -> int | None:
+    """The code of a paper size by its name (or a number typed directly)."""
+    paper = (paper or "").strip()
+    if not paper:
+        return None
+    if paper.isdigit():
+        return int(paper)
+    for code, name in paper_sizes(printer):
+        if name.lower() == paper.lower():
+            return code
+    return None
+
+
 def _gdi_print(images, title: str, rotate: bool = False) -> str:
     """Draw PIL images (one per page) on the default printer, fitted and centred."""
     import win32print

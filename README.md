@@ -23,3 +23,11 @@ A GUI wrapper of multiple scripts written to automate finance secretary processe
 
 ### Postpaid
 - Detect due power and water bills accross all missionary apartmnets
+
+### Updating
+Close the Finance App, then in a terminal in the app's folder:
+```
+git pull
+venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+Start the app again with `run_finance_app.bat`.

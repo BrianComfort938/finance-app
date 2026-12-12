@@ -8,6 +8,7 @@ from ...core.office import fmt_amount
 from ...store.schema import table as get_table
 from ...tasks import working_fund as wf
 from ..base import BaseTab
+from ..receipts import ReceiptsDialog, print_rows
 from ..table_editor import RecordForm
 from ..widgets import AccountCombo, DataTable, DateEntry, StatusLabel, section
 
@@ -39,13 +40,21 @@ class Tab(BaseTab):
 
         self.status = StatusLabel(self)
         self.status.pack(anchor="w", pady=(6, 0))
-        self.table = DataTable(self, [("date", "Date", 90), ("period", "Period", 55), ("beneficiary", "Beneficiary", 190),
-                                      ("description", "Description", 280), ("amount", "Amount", 90, "e"),
-                                      ("account_code", "Code", 50), ("method", "Method", 70),
-                                      ("source", "Source", 70)],
+        self.table = DataTable(self, [("number", "No.", 55, "e"), ("date", "Date", 90), ("period", "Period", 55),
+                                      ("beneficiary", "Beneficiary", 180), ("description", "Description", 260),
+                                      ("amount", "Amount", 90, "e"), ("account_code", "Code", 50),
+                                      ("method", "Method", 65), ("receipt_status", "Receipt", 75),
+                                      ("source", "Source", 65)],
                                height=9, money_cols=("amount",), on_double_click=self._open,
                                account_cols=("account_code",))
-        self.table.pack(fill="both", expand=True, pady=(4, 8))
+        self.table.pack(fill="both", expand=True, pady=(4, 4))
+        act = ttk.Frame(self)
+        act.pack(fill="x", pady=(0, 8))
+        self.receipts_btn = ttk.Button(act, text="Receipts...", command=self.edit_receipts)
+        self.receipts_btn.pack(side="left")
+        self.print_btn = ttk.Button(act, text="Print", command=self.print_selected)
+        self.print_btn.pack(side="left", padx=6)
+        self._last: tuple | None = None
 
         a = section(self, "Add")
         a.pack(fill="x")
@@ -77,29 +86,61 @@ class Tab(BaseTab):
         self.add_status = StatusLabel(a)
         self.add_status.grid(row=4, column=2, columnspan=4, sticky="w", pady=(6, 0))
 
+    def on_show(self) -> None:
+        self.repeat()
+
     # -- search ------------------------------------------------------------------------------
     def search(self) -> None:
+        """Search; with an empty box, list the current period (or every period)."""
         text = self.query.get().strip()
-        if not text:
-            return
         mode = MODES[self.mode.get()]
-        all_periods, add_prefix = self.all_periods.get(), self.add_prefix.get()
+        self._last = (text, mode, self.all_periods.get(), self.add_prefix.get())
+        self.repeat()
+
+    def repeat(self) -> None:
+        text, mode, all_periods, add_prefix = self._last or ("", "auto", self.all_periods.get(), True)
         store, cfg = self.store, self.cfg
         self.status.show("")
 
         def done(rows):
             self.table.set_rows(rows, checked=False)
+            for iid in self.table.tree.get_children():
+                if self.table.row_data(iid).get("receipt_status") == "waiting":
+                    self.table.tag_row(iid, "warn")
             total = sum(int(r.get("amount") or 0) for r in rows)
-            self.status.show(f"{len(rows)} found     Total {fmt_amount(total)}")
+            if text:
+                label = f"{len(rows)} found"
+            elif all_periods:
+                label = f"{len(rows)} transactions"
+            else:
+                label = f"{len(rows)} in period {wf.current_period(cfg) or '-'}"
+            self.status.show(f"{label}     Total {fmt_amount(total)}")
 
         def task(ctx):
-            return wf.search_transactions(store, cfg, mode, text, all_periods=all_periods, add_prefix=add_prefix)
+            if text:
+                return wf.search_transactions(store, cfg, mode, text, all_periods=all_periods, add_prefix=add_prefix)
+            rows = store.list("transactions") if all_periods else wf.period_transactions(store, wf.current_period(cfg))
+            rows.sort(key=lambda r: (int(r.get("number") or 0), str(r.get("recorded_at") or "")), reverse=True)
+            return rows
 
         self.run(task, name="Search", buttons=[self.search_btn], on_success=done, quiet_start=True)
 
     def _open(self, iid: str) -> None:
         row = self.table.row_data(iid)
-        RecordForm(self, self.app, get_table("transactions"), record=row, on_saved=lambda r: self.search())
+        RecordForm(self, self.app, get_table("transactions"), record=row, on_saved=lambda r: self.repeat())
+
+    def _selected(self) -> list[dict]:
+        return [r for r in self.table.selected_rows() if r.get("id")]
+
+    def edit_receipts(self) -> ReceiptsDialog | None:
+        rows = self._selected()
+        if len(rows) != 1:
+            self.error("Select one transaction.", "Receipts")
+            return None
+        return ReceiptsDialog(self, self.app, rows[0], on_change=lambda r: self.repeat())
+
+    def print_selected(self) -> None:
+        print_rows(self, self.app, self._selected(), on_done=lambda done: self.repeat())
 
     # -- add -------------------------------------------------------------------------------------
     def add(self) -> None:
@@ -127,3 +168,4 @@ class Tab(BaseTab):
         for v in (self.f_amount, self.f_ben, self.f_desc, self.f_notes):
             v.set("")
         self.f_account.set("")
+        self.repeat()

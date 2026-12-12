@@ -45,7 +45,8 @@ def display_value(col: Column, v: Any) -> Any:
 class TableEditor(ttk.Frame):
     def __init__(self, parent, app, table_name: str, *, height: int = 16, read_only: bool = False,
                  compact: bool = False, row_filter: Callable[[dict], bool] | None = None,
-                 defaults: dict | None = None, edit_accounts: bool = False):
+                 defaults: dict | None = None, edit_accounts: bool = False,
+                 extra_actions: tuple[tuple[str, str, Callable[[], None]], ...] = ()):
         super().__init__(parent)
         self.app = app
         self.store = app.store
@@ -82,6 +83,7 @@ class TableEditor(ttk.Frame):
             if not self.read_only:
                 actions.append(("import", "Import...", self.import_file))
             actions.append(("export", "Export...", self.export_file))
+        actions += list(extra_actions)
         for key, text, cmd in actions:
             b = ttk.Button(bar, text=text, command=cmd, style="Accent.TButton" if key == "add" else "TButton",
                            width=len(text) + 2)
@@ -187,7 +189,7 @@ class TableEditor(ttk.Frame):
             if q and not any(q in str(v).lower() for v in disp.values()):
                 continue
             disp["_row"] = r
-            tags = ("muted",) if r.get("voided") else ()
+            tags = ("muted",) if r.get("voided") else ("warn",) if r.get("receipt_status") == "waiting" else ()
             iid = self.grid.add_row(disp, tags=tags)
             if r["id"] in sel:
                 self.grid.tree.selection_add(iid)
@@ -199,6 +201,12 @@ class TableEditor(ttk.Frame):
             tot = sum(int(r["_row"].get(c.name) or 0) for r in self.grid.all_rows())
             total = f"     {c.title} {tot:,}"
         self.status.show(f"{shown} of {len(self.rows)}{total}")
+
+    def selected_records(self) -> list[dict]:
+        return [self.grid.row_data(i)["_row"] for i in self.grid.selected_iids() if i in self.grid._data]
+
+    def shown_records(self) -> list[dict]:
+        return [r["_row"] for r in self.grid.all_rows()]
 
     def _selection_changed(self) -> None:
         rows = self.grid.selected_rows()

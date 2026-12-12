@@ -31,7 +31,8 @@ from ..core import accounts
 from ..core.office import fmt_amount, parse_amount
 from ..core.runner import TaskContext
 from . import working_fund as wf
-from .wf_print import output_html, signature_svg
+from .wf_print import output_html, sheet_html, signature_svg
+from .wf_print import signers as print_signers
 
 log = logging.getLogger("finance_app")
 
@@ -41,7 +42,7 @@ DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 BACKUP_CSV = DATA_DIR / "wf_transaction_backup.csv"
 BATCH_DIR = DATA_DIR / "printed-batches"
 CSV_FIELDS = ["recorded_at", "mission", "fund_period", "beneficiary", "account_code", "account_name",
-              "description", "amount", "currency", "method", "signed", "transaction_id", "record_id"]
+              "description", "amount", "currency", "method", "signed", "transaction_id", "record_id", "number"]
 
 SHORTCUTS = {
     "z": "Zone fund refill",
@@ -620,92 +621,122 @@ def _data_url(data: bytes) -> str:
     return f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
 
 
-def record_html(tx: PendingTx, clean: dict, *, period: str, record_id: str, exclude: Iterable[str] = (),
+RECORD_CSS = """
+@page { size: A4; margin: 0; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body { font-family: Calibri, Arial, sans-serif; color: #000; width: 210mm;
+  -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.sheet { width: 210mm; height: 297mm; padding: 9mm 10mm 7mm; display: flex; flex-direction: column;
+  overflow: hidden; page-break-after: always; break-after: page; }
+.sheet:last-child { page-break-after: auto; break-after: auto; }
+.top { display: flex; justify-content: space-between; align-items: flex-start; gap: 6mm; margin-bottom: 2.5mm; }
+.who { font-size: 11pt; padding-top: 1.5mm; }
+.who b { font-size: 13pt; }
+.tag { text-align: right; line-height: 1; white-space: nowrap; }
+.tag .no { font-size: 26pt; font-weight: 700; letter-spacing: .03em; }
+.tag .no small { font-size: 12pt; margin-right: 1.5mm; }
+.tag .sub { font-size: 9pt; margin-top: 1mm; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border: 1px solid #000; padding: 2px 6px; font-size: 10pt; text-align: left; vertical-align: top; }
+.hc { background: #f2f2f2; font-weight: bold; }
+.c { text-align: center; } .r { text-align: right; } .b { font-weight: bold; } .big { font-size: 13pt; }
+.col-des { width: 27%; } .col-amt { width: 20%; }
+.sigs { margin-top: 2mm; }
+.sigs td { width: 50%; }
+.sig-box { height: 19mm; padding: 1px 4px; }
+.receipts { flex: 1; min-height: 0; display: flex; gap: 3mm; margin-top: 3mm; padding-top: 3mm;
+  border-top: 2px dashed #888; }
+.receipts.only { border-top: none; margin-top: 0; padding-top: 0; }
+.receipt { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; justify-content: center;
+  overflow: hidden; }
+.receipt img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.foot { display: flex; justify-content: space-between; gap: 4mm; margin-top: 2mm; font-size: 7.5pt; color: #333; }
+"""
+
+
+def _as_images(blobs: Iterable[bytes]) -> list[bytes]:
+    """Receipt files as printable images (a PDF becomes one image per page)."""
+    out: list[bytes] = []
+    for data in blobs:
+        if not data:
+            continue
+        if _ext(data) == "pdf":
+            out.extend(pdf_to_pngs(data, zoom=2.0, limit=6))
+        else:
+            out.append(data)
+    return out
+
+
+def record_page(*, beneficiary: str, method: str, date: dt.date, account_label: str, description: str,
+                amount: int, currency: str = "XOF", period: str = "", record_id: str = "", number: Any = None,
+                source: str = "", signature: Any = None, receipts: Iterable[bytes] = (),
                 zone_pages: Iterable[bytes] = (), printed_at: dt.datetime | None = None) -> str:
-    """The printed transaction record (port of working-fund templates/record.html)."""
+    """The printed transaction record: a compact request form on top, the receipts filling the rest of the
+    page, and the transaction number large in the top right corner of every page. Receipts after the
+    first two, and zone fund sheets, go on following pages."""
     esc = html.escape
+    amt = int(amount)
+    amount_str = f"{'-' if amt < 0 else ''}{abs(amt):,} {currency or 'XOF'}"
+    date_iso, date_fr = date.strftime("%Y-%m-%d"), date.strftime("%d/%m/%Y")
+    printed = (printed_at or dt.datetime.now()).strftime("%Y-%m-%d %H:%M")
+    no = wf.number_text(number)
+    tag = ('<div class="tag">' + (f'<div class="no"><small>N°</small>{no}</div>' if no else "")
+           + (f'<div class="sub">WF {esc(period)}</div>' if period else "") + "</div>")
+    foot = (f'<div class="foot"><span>ID {esc(record_id)}</span><span>{esc(source)}</span>'
+            f'<span>Imprimé {printed}</span></div>')
+    sig = signature_svg(signature, height=68) if signature else ""
+    images = _as_images(receipts)
+    first, rest = images[:2], images[2:]
+
+    def receipts_html(blobs: list[bytes], only: bool = False) -> str:
+        if not blobs:
+            return '<div class="receipts"></div>' if not only else ""
+        return (f'<div class="receipts{" only" if only else ""}">' + "".join(
+            f'<div class="receipt"><img src="{_data_url(b)}" alt=""></div>' for b in blobs) + "</div>")
+
+    who = f'<div class="who">DEMANDEUR: <b>{esc(beneficiary)}</b></div>'
+    pages = [f"""<div class="sheet">
+  <div class="top">{who}{tag}</div>
+  <table>
+    <tr><td class="b">{esc(wf.RECORD_METHOD.get(method, str(method).upper()))}</td><td></td>
+      <td class="r col-amt">{date_iso}</td></tr>
+    <tr><td colspan="3" class="hc c">LISTE DES BESOINS</td></tr>
+    <tr><th class="hc col-des">DESIGNATION</th><th class="hc">BUT</th><th class="hc col-amt">MONTANT</th></tr>
+    <tr><td>{esc(account_label)}</td><td>{esc(description)}</td><td class="r">{amount_str}</td></tr>
+    <tr><td colspan="2" class="r b">TOTAL</td><td class="r b big">{amount_str}</td></tr>
+  </table>
+  <table class="sigs">
+    <tr><td>SIGNATURE</td><td>SIGNATURE DU PRESIDENT</td></tr>
+    <tr><td class="sig-box">{sig}</td><td class="sig-box"></td></tr>
+    <tr><td>{date_fr}</td><td></td></tr>
+  </table>
+  {receipts_html(first)}
+  {foot}
+</div>"""]
+    extra = [rest[i:i + 2] for i in range(0, len(rest), 2)] + [[p] for p in zone_pages if p]
+    for blobs in extra:
+        pages.append(f'<div class="sheet"><div class="top">{who}{tag}</div>{receipts_html(blobs, only=True)}'
+                     f"{foot}</div>")
+    return (f'<!DOCTYPE html>\n<html><head><meta charset="utf-8"><title>Transaction Record</title>'
+            f"<style>{RECORD_CSS}</style></head>\n<body>\n" + "\n".join(pages) + "\n</body></html>")
+
+
+def record_html(tx: PendingTx, clean: dict, *, period: str, record_id: str, exclude: Iterable[str] = (),
+                zone_pages: Iterable[bytes] = (), printed_at: dt.datetime | None = None, number: Any = None) -> str:
+    """The printed record of a review-queue transaction (port of working-fund templates/record.html)."""
     exclude = set(exclude)
-    main = _data_url(tx.receipt_main) if "main" not in exclude else ""
-    second = _data_url(tx.receipt_second) if "second" not in exclude else ""
     try:
         acct_name = accounts.get(clean["account_code"]).wf_label
     except KeyError:
         acct_name = tx.account_name or clean.get("account_code", "")
-    amt = int(clean["amount"])
-    amount_str = f"{'-' if amt < 0 else ''}{abs(amt):,} {tx.currency or 'XOF'}"
-    d = clean["date"]
-    date_iso, date_fr = d.strftime("%Y-%m-%d"), d.strftime("%d/%m/%Y")
-    printed = (printed_at or dt.datetime.now()).strftime("%Y-%m-%d %H:%M")
-    sig = signature_svg(tx.signature) if "signature" not in exclude else ""
-    receipts = ""
-    if main or second:
-        receipts = '<div class="receipts-section">' + "".join(
-            f'<div class="receipt-container"><img src="{src}" alt=""></div>' for src in (main, second) if src) + "</div>"
-    zones = "".join(f'<div class="zone-print-page"><img src="{_data_url(p)}" alt=""></div>' for p in zone_pages)
-    blank = ('<tr style="height: 30px;"><td class="no-top-border no-bottom-border">&nbsp;</td>'
-             '<td class="no-top-border no-bottom-border"></td><td class="no-top-border no-bottom-border"></td></tr>')
-    return f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Transaction Record</title>
-<style>
-@page {{ size: A4; margin: 0; }}
-body {{ font-family: Calibri, Arial, sans-serif; margin: 0; padding: 0; width: 210mm; }}
-.page-container {{ width: 100%; height: 296mm; display: flex; flex-direction: column; position: relative; }}
-.zone-print-page {{ page-break-before: always; width: 210mm; height: 297mm; display: flex; align-items: center;
-  justify-content: center; padding: 8mm; box-sizing: border-box; }}
-.zone-print-page img {{ max-width: 100%; max-height: 100%; object-fit: contain; }}
-.watermark {{ position: absolute; top: 0; right: 2px; height: 45%; display: flex; flex-direction: row-reverse;
-  align-items: center; justify-content: center; gap: 1px; pointer-events: none; }}
-.watermark .wm-line {{ writing-mode: vertical-rl; transform: rotate(180deg); white-space: nowrap; font-size: 6pt;
-  line-height: 1; letter-spacing: .04em; color: #c2c2c2; }}
-.watermark .wm-lab {{ font-weight: 700; color: #adadad; padding-right: 3px; }}
-.shrink {{ padding: 1px; line-height: 10px; }}
-.form-section {{ height: 45%; padding: 30px 40px; box-sizing: border-box; display: flex; flex-direction: column; }}
-table {{ width: 100%; border-collapse: collapse; }}
-th, td {{ border: 1px solid black; padding: 6px 8px; text-align: left; font-size: 11pt; }}
-.header-cell {{ background-color: #f2f2f2; font-weight: bold; }}
-.center {{ text-align: center; }} .bold {{ font-weight: bold; }} .right {{ text-align: right; }}
-.col-des {{ width: 25%; }} .col-but {{ width: 55%; }} .col-amt {{ width: 20%; }}
-.no-bottom-border {{ border-bottom-style: none !important; }} .no-top-border {{ border-top-style: none !important; }}
-.sig-box {{ height: 120px; vertical-align: top; }}
-.receipts-section {{ height: 50%; display: flex; border-top: 2px dashed #999; box-sizing: border-box; }}
-.receipt-container {{ flex: 1; height: 100%; padding: 10px; box-sizing: border-box; display: flex;
-  justify-content: center; align-items: center; border-right: 1px solid #eee; overflow: hidden; }}
-.receipt-container:last-child {{ border-right: none; }}
-img {{ max-width: 100%; max-height: 95%; object-fit: contain; }}
-@media print {{ body {{ -webkit-print-color-adjust: exact; }} }}
-</style></head>
-<body>
-<div class="page-container">
-  <div class="watermark" aria-hidden="true">
-    <div class="wm-line"><span class="wm-lab">ID</span>{esc(record_id)}</div>
-    <div class="wm-line"><span class="wm-lab">TIME</span>{printed}</div>
-    <div class="wm-line"><span class="wm-lab">WF</span>{esc(period)}</div>
-    <div class="wm-line"><span class="wm-lab">SRC</span>{esc(tx.source)}</div>
-  </div>
-  <div class="form-section">
-    <table>
-      <tr><td class="bold">DEMANDEUR:</td><td colspan="2">{esc(clean['beneficiary'])}</td></tr>
-      <tr class="shrink"><td class="bold shrink">{esc(wf.RECORD_METHOD.get(clean['method'], clean['method'].upper()))}</td>
-        <td class="shrink"></td><td class="right shrink">{date_iso}</td></tr>
-      <tr class="shrink"><td colspan="3" class="header-cell center">LISTE DES BESOINS</td></tr>
-      <tr class="shrink"><th class="col-des header-cell">DESIGNATION</th><th class="col-but header-cell">BUT</th>
-        <th class="col-amt header-cell">MONTANT</th></tr>
-      <tr class="no-bottom-border" style="height: 30px;"><td class="no-bottom-border">{esc(acct_name)}</td>
-        <td class="no-top-border no-bottom-border">{esc(clean['description'])}</td>
-        <td class="no-top-border no-bottom-border right">{amount_str}</td></tr>
-      {blank}{blank}{blank}
-      <tr><td colspan="2" class="right bold">TOTAL</td><td class="right bold" style="font-size: 14pt;">{amount_str}</td></tr>
-    </table>
-    <table>
-      <tr><td width="50%">SIGNATURE</td><td width="50%">SIGNATURE DU PRESIDENT</td></tr>
-      <tr><td class="sig-box">{sig}</td><td class="sig-box"></td></tr>
-      <tr><td>{date_fr}</td><td></td></tr>
-    </table>
-  </div>
-  {receipts}
-</div>
-{zones}
-</body></html>"""
+    receipts = [data for key, data in (("main", tx.receipt_main), ("second", tx.receipt_second))
+                if data and key not in exclude]
+    return record_page(beneficiary=clean["beneficiary"], method=clean["method"], date=clean["date"],
+                       account_label=acct_name, description=clean["description"], amount=clean["amount"],
+                       currency=tx.currency or "XOF", period=period, record_id=record_id, number=number,
+                       source=tx.source, signature=None if "signature" in exclude else tx.signature,
+                       receipts=receipts, zone_pages=zone_pages, printed_at=printed_at)
 
 
 # =============================================================================== backup CSV (+ printed batches)
@@ -760,43 +791,47 @@ def _fmt_day(iso: str) -> str:
         return str(iso)[:10] or "-"
 
 
-def batch_html(batch_id: str, rows: list[dict]) -> str:
-    """Port of working-fund templates/csv_batch.html."""
-    esc = html.escape
+def batch_html(batch_id: str, rows: list[dict], cfg=None) -> str:
+    """The cover sheet printed every ``cloud.csv_batch_size`` approvals (port of working-fund csv_batch.html):
+    one line per transaction with its number, so the president can sign one page for the whole stack."""
     stamps = sorted(s for s in ((r.get("recorded_at") or "").strip() for r in rows) if s)
     periods = sorted({(r.get("fund_period") or "").strip() for r in rows if (r.get("fund_period") or "").strip()})
-    body = "".join(
-        f"<tr><td>{i}</td><td>{esc((r.get('recorded_at') or '')[:16].replace('T', ' '))}</td>"
-        f"<td>{esc(r.get('mission') or '')}</td><td>{esc(r.get('fund_period') or '')}</td>"
-        f"<td>{esc(r.get('beneficiary') or '')}</td><td>{esc(r.get('account_name') or '')}</td>"
-        f"<td>{esc(r.get('description') or '')}</td><td class='amt'>{esc(str(r.get('amount') or ''))} "
-        f"{esc(r.get('currency') or '')}</td><td>{esc(r.get('method') or '')}</td></tr>"
-        for i, r in enumerate(rows, 1))
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>CSV Backup {esc(batch_id)}</title>
-<style>@page {{ size: A4; margin: 0; }} * {{ box-sizing: border-box; }} html, body {{ margin: 0; }}
-body {{ width: 788px; padding: 30px; font-family: Calibri, Arial, sans-serif; color: #1a2228;
-  -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
-.hd {{ display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #2d3c45;
-  padding-bottom: 6px; margin-bottom: 8px; }}
-.hd h1 {{ font-size: 15px; margin: 0; color: #2d3c45; }} .hd .meta {{ text-align: right; font-size: 9px; color: #555; }}
-.range {{ font-size: 11px; margin: 0 0 8px; }} .range b {{ color: #00618a; }}
-table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
-th, td {{ border: 1px solid #b9c0c8; padding: 0 4px; font-size: 8px; line-height: 1.0; text-align: left;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-th {{ background: #e9edf0; font-size: 7.5px; color: #2d3c45; text-transform: uppercase; }}
-td.amt, th.amt {{ text-align: right; }} tbody tr:nth-child(even) td {{ background: #f6f8f9; }}</style></head>
-<body><div class="hd"><h1>Working Fund - Transaction Backup</h1>
-<div class="meta">Batch {esc(batch_id)}<br>WF period {esc(', '.join(periods) or '-')}</div></div>
-<p class="range"><b>{len(rows)}</b> entries &nbsp;|&nbsp; {_fmt_day(stamps[0]) if stamps else '-'} &rarr;
-{_fmt_day(stamps[-1]) if stamps else '-'}</p>
-<table><colgroup><col style="width:22px"><col style="width:88px"><col style="width:44px"><col style="width:36px">
-<col style="width:116px"><col style="width:138px"><col><col style="width:76px"><col style="width:48px"></colgroup>
-<thead><tr><th>#</th><th>Recorded</th><th>Mission</th><th>Period</th><th>Beneficiary</th><th>Account</th>
-<th>Description</th><th class="amt">Amount</th><th>Method</th></tr></thead><tbody>{body}</tbody></table>
-</body></html>"""
+    numbers = sorted(int(r["number"]) for r in rows if str(r.get("number") or "").isdigit())
+    lines = [{"number": r.get("number"), "when": (r.get("recorded_at") or "")[:16].replace("T", " "),
+              "beneficiary": r.get("beneficiary"), "account": r.get("account_name"),
+              "description": r.get("description"), "method": r.get("method"),
+              "amount": _int_or_zero(r.get("amount")), "currency": r.get("currency") or "XOF"}
+             for r in sorted(rows, key=lambda r: (_int_or_zero(r.get("number")) or 10**9, r.get("recorded_at") or ""))]
+    span = f"No. {numbers[0]:04d} - {numbers[-1]:04d}" if numbers else ""
+    dates = f"{_fmt_day(stamps[0])} - {_fmt_day(stamps[-1])}" if stamps else ""
+    meta = [str(cfg.get("mission.name") or "") if cfg is not None else "", f"Batch {batch_id}",
+            f"WF period {', '.join(periods) or '-'}"]
+    return sheet_html("Working Fund - Cover Sheet", lines, meta=meta,
+                      summary="   ".join(s for s in (span, dates) if s),
+                      signers=print_signers(cfg) if cfg is not None else ())
+
+
+def _int_or_zero(v: Any) -> int:
+    try:
+        return int(float(str(v).replace(",", "")))
+    except (TypeError, ValueError):
+        return 0
+
 
 
 # =============================================================================== approve / reject / undo
+def fill_numbers(store, rows: list[dict]) -> None:
+    """Backup rows written before numbers existed get theirs from the recorded transaction."""
+    for r in rows:
+        if not str(r.get("number") or "").strip() and r.get("record_id"):
+            try:
+                rec = store.get("transactions", r["record_id"])
+            except Exception:  # noqa: BLE001
+                rec = None
+            if rec and rec.get("number"):
+                r["number"] = rec["number"]
+
+
 def already_recorded(store, tx: PendingTx) -> dict | None:
     for r in store.list("transactions", where={"cloud_id": tx.id}):
         if not r.get("voided"):
@@ -821,36 +856,48 @@ def approve(ctx: TaskContext, cfg, store, source, tx: PendingTx, fields: dict, *
     row = {**clean, "period": period, "source": tx.source, "cloud_id": tx.id,
            "recorded_at": tx.recorded_at or dt.datetime.now().replace(microsecond=0).isoformat(),
            "signed": bool(tx.signature), "location": tx.location, "receipts": files or None,
-           "zone_fund": tx.zone_fund}
+           "zone_fund": tx.zone_fund, "receipt_status": "complete" if print_record else "waiting"}
     record = store.insert("transactions", row)
-    ctx.ok(f"Recorded {clean['beneficiary']} - {fmt_amount(clean['amount'])} XOF in period {period}.")
+    no = wf.number_text(record.get("number"))
+    ctx.ok(f"Recorded{f' No. {no}' if no else ''} {clean['beneficiary']} - {fmt_amount(clean['amount'])} XOF "
+           f"in period {period}.")
     result: dict[str, Any] = {"record": record, "printed": None, "batch": None, "marked": False,
                               "zone_dropped": bool(tx.zone_fund) and "zone" not in exclude and not zone_pages}
     if result["zone_dropped"]:
         ctx.warn("The zone fund sheet could not be fetched/rendered, so it is not on the printout.")
     if print_record:
         try:
-            page = record_html(tx, clean, period=period, record_id=record["id"], exclude=exclude, zone_pages=zone_pages)
+            page = record_html(tx, clean, period=period, record_id=record["id"], exclude=exclude,
+                               zone_pages=zone_pages, number=record.get("number"))
             result["printed"] = output_html(ctx, cfg, page, f"record_{clean['beneficiary']}")
             ctx.ok(f"Record {result['printed']}.")
+            changes = {"printed_at": dt.datetime.now().replace(microsecond=0)}
         except Exception as e:  # noqa: BLE001 - the record is saved; print later from the Data Editor
-            ctx.error(f"Printing failed: {e}")
+            ctx.error(f"Printing failed: {e}. Print it later from the Data Editor.")
+            changes = {"receipt_status": "waiting"}
+        try:
+            result["record"] = record = store.update("transactions", record["id"], changes, undoable=False)
+        except Exception as e:  # noqa: BLE001
+            ctx.warn(f"Receipt status not saved: {e}")
     try:
         acct = accounts.get(clean["account_code"])
         append_backup({"recorded_at": row["recorded_at"], "mission": tx.mission or cfg.get("mission.cloud_key") or "",
                        "fund_period": period, "beneficiary": clean["beneficiary"], "account_code": acct.code,
                        "account_name": acct.wf_label, "description": clean["description"], "amount": clean["amount"],
                        "currency": tx.currency or "XOF", "method": clean["method"],
-                       "signed": 1 if tx.signature else 0, "transaction_id": tx.id, "record_id": record["id"]})
+                       "signed": 1 if tx.signature else 0, "transaction_id": tx.id, "record_id": record["id"],
+                       "number": record.get("number") or ""})
         rolled = rollover_if_needed(int(cfg.get("cloud.csv_batch_size") or 100))
         if rolled:
             batch_id, rows = rolled
             result["batch"] = batch_id
-            ctx.log(f"Backup list full: printing batch {batch_id} ({len(rows)} entries).")
+            fill_numbers(store, rows)
+            ctx.log(f"Backup list full: printing the cover sheet {batch_id} ({len(rows)} entries).")
             try:
-                ctx.ok(f"Batch list {output_html(ctx, cfg, batch_html(batch_id, rows), f'batch_{batch_id}', keep=True)}.")
+                page = batch_html(batch_id, rows, cfg)
+                ctx.ok(f"Cover sheet {output_html(ctx, cfg, page, f'batch_{batch_id}', keep=True)}.")
             except Exception as e:  # noqa: BLE001
-                ctx.error(f"Batch list printing failed (the batch file is in {BATCH_DIR}): {e}")
+                ctx.error(f"Cover sheet printing failed (the batch file is in {BATCH_DIR}): {e}")
     except Exception as e:  # noqa: BLE001
         ctx.warn(f"Backup CSV not updated: {e}")
     try:

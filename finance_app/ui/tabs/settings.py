@@ -80,6 +80,14 @@ FORMS: dict[str, list[tuple[str, list[tuple[str, str, str]]]]] = {
         ("Printing", [
             ("printing.mode", "Mode", "choice:print,open,save"),
         ]),
+        ("Checks", [
+            ("printing.check_printer", "Printer", "printer"),
+            ("printing.check_paper", "Paper", "paper"),
+            ("printing.check_orientation", "Orientation", "choice:,portrait,landscape"),
+            ("printing.check_top", "Top", "mm"),
+            ("printing.check_left", "Left", "mm"),
+            ("printing.check_pause", "Prompt", "bool"),
+        ]),
         ("Browser", [
             ("browser.chromedriver", "Driver", "path"),
             ("browser.profile_dir", "Profile", "dir"),
@@ -160,6 +168,11 @@ class FormPage(ttk.Frame):
                     var = tk.StringVar()
                     ttk.Combobox(box, textvariable=var, values=kind[7:].split(","), state="readonly",
                                  width=22).grid(row=r, column=1, sticky="w")
+                elif kind in ("printer", "paper"):
+                    var = tk.StringVar()
+                    box_w = ttk.Combobox(box, textvariable=var, width=40)
+                    box_w.configure(postcommand=lambda b=box_w, k=kind: b.configure(values=self._list_for(k)))
+                    box_w.grid(row=r, column=1, sticky="w")
                 else:
                     var = tk.StringVar()
                     ttk.Entry(box, textvariable=var, width=56, show="*" if kind == "secret" else "").grid(
@@ -178,6 +191,13 @@ class FormPage(ttk.Frame):
         self.status = StatusLabel(bottom)
         self.status.pack(side="left", padx=12)
         self.load()
+
+    def _list_for(self, kind: str) -> list[str]:
+        from ...core import printing
+        if kind == "printer":
+            return [""] + printing.list_printers()
+        printer = self.vars.get("printing.check_printer")
+        return [""] + [name for _code, name in printing.paper_sizes(printer.get().strip() if printer else "")]
 
     def _browse(self, var: tk.Variable, directory: bool) -> None:
         path = filedialog.askdirectory(parent=self) if directory else filedialog.askopenfilename(parent=self)
@@ -206,6 +226,13 @@ class FormPage(ttk.Frame):
                     out[key] = int(text.replace(",", "").replace(" ", "")) if text else 0
                 except ValueError:
                     raise ValueError(f"{self.labels[key]}: whole number required") from None
+            elif kind == "mm":
+                try:
+                    if text and float(text.replace(",", ".")) < 0:
+                        raise ValueError
+                except ValueError:
+                    raise ValueError(f"{self.labels[key]}: number of millimetres required") from None
+                out[key] = text.replace(",", ".")
             else:
                 out[key] = text
         return out
@@ -270,6 +297,21 @@ class MissionPage(FormPage):
         return {"mission.conferences": confs}
 
 
+class PrintingPage(FormPage):
+    def __init__(self, parent, tab: "Tab", page: str = "printing"):
+        super().__init__(parent, tab, "printing")
+        self.test_btn = ttk.Button(self.extra, text="Test", command=self.test)
+        self.test_btn.pack(anchor="w", pady=(0, 8))
+
+    def test(self) -> None:
+        """Save, then print a sample check to line the paper up."""
+        if not self.save():
+            return
+        from ...tasks import payments
+        cfg = self.cfg
+        self.tab.run(lambda ctx: payments.print_test_check(ctx, cfg), name="Test check", buttons=[self.test_btn])
+
+
 class LegacyPage(FormPage):
     def __init__(self, parent, tab: "Tab", page: str = "legacy"):
         super().__init__(parent, tab, "legacy")
@@ -318,6 +360,7 @@ class Tab(BaseTab):
         self.content.rowconfigure(0, weight=1)
         self.pages: dict[str, tk.Widget] = {}
         self.forms: dict[str, FormPage] = {}
+        self.editors: dict[str, TableEditor] = {}
         self.current: str | None = None
         self.select_page("mission")
 
@@ -335,6 +378,8 @@ class Tab(BaseTab):
             self.pages[self.current].grid_remove()
         if name not in self.pages:
             self.pages[name] = self._build_page(name)
+        elif name in self.editors:
+            self.editors[name].refresh()     # every list is re-read when its page is opened
         self.pages[name].grid(row=0, column=0, sticky="nsew")
         self.current = name
         form = self.forms.get(name)
@@ -346,12 +391,14 @@ class Tab(BaseTab):
         host = ttk.Frame(self.content)
         ttk.Label(host, text=dict(PAGES)[name], font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 6))
         if name in TABLE_PAGES:
-            TableEditor(host, self.app, TABLE_PAGES[name], height=16,
-                        edit_accounts=(TABLE_PAGES[name] == "accounts")).pack(fill="both", expand=True)
+            ed = TableEditor(host, self.app, TABLE_PAGES[name], height=16,
+                             edit_accounts=(TABLE_PAGES[name] == "accounts"))
+            ed.pack(fill="both", expand=True)
+            self.editors[name] = ed
             return host
         if name == "storage":
             return self._storage_page(host)
-        cls = {"mission": MissionPage, "legacy": LegacyPage}.get(name)
+        cls = {"mission": MissionPage, "legacy": LegacyPage, "printing": PrintingPage}.get(name)
         form = cls(host, self) if cls else FormPage(host, self, name)
         form.pack(fill="both", expand=True)
         self.forms[name] = form
@@ -376,3 +423,5 @@ class Tab(BaseTab):
         form = self.forms.get(self.current or "")
         if form is not None:
             form.load()
+        if self.current in self.editors:
+            self.editors[self.current].refresh()

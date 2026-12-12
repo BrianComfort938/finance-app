@@ -239,6 +239,7 @@ class Store:
             return []
         with self._lock:
             self._ensure(self.primary, t)
+            self._number(t, prepared)
             if len(prepared) == 1:
                 self.primary.insert(t, prepared[0])
             else:
@@ -251,6 +252,20 @@ class Store:
                     self.undo_stack.append(("insert", t.name, enc["id"], None))
         self._emit(t.name)
         return [codec.decode_row(t, e) for e in prepared]
+
+    def _number(self, t: Table, prepared: list[dict]) -> None:
+        """Give rows without one the next number of each ``auto`` column (call with the lock held)."""
+        cols = [c.name for c in t.columns if c.auto]
+        if not cols or not any(r.get(c) is None for r in prepared for c in cols):
+            return
+        existing = self.primary.all_rows(t)
+        for c in cols:
+            top = max((codec.decode_value("int", r.get(c)) or 0 for r in existing), default=0)
+            top = max([top] + [r[c] for r in prepared if isinstance(r.get(c), int)])
+            for r in prepared:
+                if r.get(c) is None:
+                    top += 1
+                    r[c] = top
 
     def update(self, table: str, row_id: str, changes: dict, *, audit: bool = True,
                undoable: bool = True) -> dict:
@@ -274,6 +289,31 @@ class Store:
                 self.undo_stack.append(("update", t.name, row_id, old_part))
         self._emit(t.name)
         return codec.decode_row(t, {**before, **enc})
+
+    def bulk_update(self, table: str, changes_by_id: dict[str, dict], *, note: str = "") -> int:
+        """Apply many small changes in one write per backend (no per-row audit or undo; one audit line)."""
+        t = get_table(table)
+        if not changes_by_id:
+            return 0
+        now = codec.now_iso()
+        with self._lock:
+            self._ensure(self.primary, t)
+            rows = []
+            for raw in self.primary.all_rows(t):
+                ch = changes_by_id.get(str(raw.get("id")))
+                if ch:
+                    enc = {c: raw.get(c) for c in t.column_names}
+                    enc.update(codec.encode_row(t, {k: v for k, v in ch.items() if k not in ("id", "created_at")},
+                                                partial=True))
+                    enc["updated_at"] = now
+                    rows.append(enc)
+            if not rows:
+                return 0
+            self.primary.upsert_many(t, rows)
+            self._mirror("upsert_many", t, {"rows": rows})
+            self._audit(t, "*", "bulk-update", None, {"rows": len(rows), "note": note})
+        self._emit(t.name)
+        return len(rows)
 
     def delete(self, table: str, row_id: str, *, hard: bool = False, audit: bool = True,
                undoable: bool = True) -> str:
@@ -392,6 +432,8 @@ class Store:
             b.delete(t, payload["id"])
         elif op == "replace_all":
             b.replace_all(t, payload["rows"])
+        elif op == "upsert_many":
+            b.upsert_many(t, payload["rows"])
 
     def _mirror(self, op: str, t: Table, payload: dict) -> None:
         for b in self.mirrors:

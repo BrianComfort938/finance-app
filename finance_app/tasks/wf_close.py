@@ -6,7 +6,6 @@ the Review Page's cash count / fund start, and the old ``analyse.py`` balance hi
 from __future__ import annotations
 
 import datetime as dt
-import html
 import os
 import shutil
 from pathlib import Path
@@ -17,6 +16,7 @@ from ..core import accounts
 from ..core.office import parse_amount
 from ..core.runner import TaskContext
 from . import working_fund as wf
+from .wf_print import sheet_html, signers
 
 PRF_TEMPLATE = TEMPLATE_DIR / "working_fund" / "prf_template.xlsx"
 CLOSURE_DIR = OUTPUT_DIR / "closures"
@@ -270,48 +270,39 @@ def make_closure(ctx: TaskContext, cfg, store, period: Any, open_file: bool = Tr
 
 
 # =============================================================================== period list / close
-def period_html(cfg, period: Any, rows: list[dict], printed_at: dt.datetime | None = None) -> str:
-    """Port of working-fund templates/period_transactions.html."""
-    esc = html.escape
-    total = sum(int(r.get("amount") or 0) for r in rows)
-    body = []
-    for i, r in enumerate(rows, 1):
-        amt = int(r.get("amount") or 0)
+def sheet_rows(rows: Iterable[dict]) -> list[dict]:
+    """Recorded transactions as cover-sheet lines, in number order."""
+    out = []
+    for r in sorted(rows, key=lambda r: (int(r.get("number") or 10**9), str(r.get("recorded_at") or r.get("date") or ""))):
         try:
             acct = accounts.get(r.get("account_code")).wf_label
         except KeyError:
             acct = r.get("account_code") or ""
-        when = str(r.get("recorded_at") or r.get("date") or "")[:16].replace("T", " ")
-        body.append(f"<tr><td>{i}</td><td>{esc(when)}</td><td>{esc(str(r.get('beneficiary') or ''))}</td>"
-                    f"<td>{esc(acct)}</td><td>{esc(str(r.get('description') or ''))}</td>"
-                    f"<td>{esc(str(r.get('method') or ''))}</td>"
-                    f"<td class=\"amt{' neg' if amt < 0 else ''}\">{amt:,} XOF</td></tr>")
-    printed = (printed_at or dt.datetime.now()).strftime("%Y-%m-%d %H:%M")
-    return f"""<!DOCTYPE html><html><head><meta charset="utf-8">
-<title>WF {esc(wf.norm_period(period))} - Transactions</title>
-<style>@page {{ size: A4; margin: 0; }} * {{ box-sizing: border-box; }} html, body {{ margin: 0; }}
-body {{ width: 788px; padding: 30px; font-family: Calibri, Arial, sans-serif; color: #1a2228;
-  -webkit-print-color-adjust: exact; print-color-adjust: exact; }}
-.hd {{ display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #2d3c45;
-  padding-bottom: 6px; margin-bottom: 8px; }}
-.hd h1 {{ font-size: 15px; margin: 0; color: #2d3c45; }} .hd .meta {{ text-align: right; font-size: 9px; color: #555; line-height: 1.45; }}
-.range {{ font-size: 11px; margin: 0 0 8px; }} .range b {{ color: #00618a; }}
-table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
-th, td {{ border: 1px solid #b9c0c8; padding: 1px 4px; font-size: 8.5px; line-height: 1.15; text-align: left;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
-th {{ background: #e9edf0; font-size: 7.5px; color: #2d3c45; text-transform: uppercase; }}
-td.amt, th.amt {{ text-align: right; }} td.neg {{ color: #b3261e; }}
-tbody tr:nth-child(even) td {{ background: #f6f8f9; }}
-tfoot td {{ font-weight: bold; border-top: 2px solid #2d3c45; background: #eef2f4; }}</style></head>
-<body><div class="hd"><h1>Working Fund - Closed Period Transactions</h1>
-<div class="meta">{esc(cfg.get('mission.name') or '')}<br>WF period {esc(wf.norm_period(period))} &middot; printed {printed}</div></div>
-<p class="range"><b>{len(rows)}</b> recorded transaction{'' if len(rows) == 1 else 's'} &nbsp;|&nbsp; {esc(date_range_text(rows) or '-')}</p>
-<table><colgroup><col style="width:22px"><col style="width:96px"><col style="width:150px"><col style="width:150px">
-<col><col style="width:52px"><col style="width:86px"></colgroup>
-<thead><tr><th>#</th><th>Recorded</th><th>Beneficiary</th><th>Account</th><th>Description</th><th>Method</th>
-<th class="amt">Amount</th></tr></thead><tbody>{''.join(body)}</tbody>
-<tfoot><tr><td colspan="6" class="amt">TOTAL</td><td class="amt{' neg' if total < 0 else ''}">{total:,} XOF</td></tr></tfoot>
-</table></body></html>"""
+        when = r.get("date") or str(r.get("recorded_at") or "")[:10]
+        try:
+            when = dt.date.fromisoformat(str(when)[:10]).strftime("%d/%m/%Y")
+        except ValueError:
+            pass
+        out.append({"number": r.get("number"), "when": when, "beneficiary": r.get("beneficiary"), "account": acct,
+                    "description": r.get("description"), "method": r.get("method"),
+                    "amount": int(r.get("amount") or 0), "currency": "XOF"})
+    return out
+
+
+def period_html(cfg, period: Any, rows: list[dict], printed_at: dt.datetime | None = None) -> str:
+    """Every recorded transaction of a period with its number, signed by the finance secretary and the
+    president (port of working-fund templates/period_transactions.html)."""
+    return sheet_html(f"Working Fund - Period {wf.norm_period(period)}", sheet_rows(rows),
+                      meta=[str(cfg.get("mission.name") or ""), f"WF period {wf.norm_period(period)}"],
+                      summary=date_range_text(rows), signers=signers(cfg), printed_at=printed_at)
+
+
+def cover_html(cfg, rows: list[dict], printed_at: dt.datetime | None = None) -> str:
+    """A signed cover sheet for any chosen transactions (Data Editor)."""
+    periods = sorted({wf.norm_period(r.get("period")) for r in rows if r.get("period")})
+    return sheet_html("Working Fund - Cover Sheet", sheet_rows(rows),
+                      meta=[str(cfg.get("mission.name") or ""), f"WF period {', '.join(periods) or '-'}"],
+                      summary=date_range_text(rows), signers=signers(cfg), printed_at=printed_at)
 
 
 def log_balance(store, cfg, period: Any, note: str = "") -> dict:

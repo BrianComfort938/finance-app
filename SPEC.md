@@ -62,3 +62,21 @@ Decided with the user on 2026-11-14. Every part of the app follows this.
 - `finance_app/tasks/` - finance logic, no GUI
 - `finance_app/ui/` - app window, banner/menus, theme, widgets, TableEditor, tabs
 - Tabs read and write records **only through `app.store`** (never raw MySQL), except the legacy importer.
+
+## Paper records (decided 2026-12-12, requests from the North mission)
+- Every transaction gets a **number** (No.) when it is recorded: 1, 2, 3... for the whole install, never
+  reused (voided rows keep theirs). Older rows are numbered once at start-up, oldest first. The number is
+  printed large in the top right corner of every page of the record, on the paper request form (F1), and
+  on every cover sheet, so a signed cover sheet points to each page of the stack.
+- **Receipt status**: Review > Approve prints and marks it *complete* with the time printed; Review > Save
+  records it as *waiting* (receipt still to come). Waiting rows are highlighted in the Data Editor and the
+  Transactions tab. Receipts can be added later (Receipts...) and the record printed or reprinted (Print)
+  from either place; printing marks it complete.
+- The printed record: a compact request form on the top third, receipts filling the rest; receipts after
+  the first two and zone fund sheets go on following pages. Cover sheets (every `cloud.csv_batch_size`
+  approvals, the Close tab list, Data Editor > Cover) list the numbers and carry signature boxes for the
+  finance secretary and the mission president.
+- **Checks**: Settings > Printing > Checks chooses the check printer, paper size, orientation and top/left
+  offset (mm); the app asks for the check to be put in before printing it (Prompt), and Test prints a
+  sample. Month-first date formats in Excel templates print day first.
+- An account's long (IMOS) name is optional; IMOS dropdowns fall back to matching the account numbers.

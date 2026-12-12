@@ -307,7 +307,7 @@ class FakePrinter:
     def __exit__(self, *a):
         pass
 
-    def output(self, path, pages=None):
+    def output(self, path, pages=None, printer=""):
         self.outputs.append(Path(path).name)
         return "printed"
 
@@ -316,7 +316,7 @@ class FakePrinter:
 def flow(monkeypatch, cfg, tmp_path, store):
     FakePrinter.instances.clear()
     monkeypatch.setattr(pay, "ExcelPrinter", FakePrinter)
-    monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None: tmp_path / f"{Path(t).stem}_{label}.xlsx")
+    monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None, page=None: tmp_path / f"{Path(t).stem}_{label}.xlsx")
     return store
 
 
@@ -394,6 +394,7 @@ def test_failed_step_asks_to_continue(cfg, one, flow, monkeypatch):
 
 def test_duplicate_check_number_can_be_skipped(cfg, one, flow, monkeypatch):
     pay.log_check(flow, one, "7")          # check 7 is already in the register
+    cfg.set("printing.check_pause", False)  # only the duplicate question is answered No here
 
     class No(HeadlessBridge):
         def confirm(self, *a, **k):
