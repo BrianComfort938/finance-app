@@ -80,6 +80,129 @@ def paper_code(printer: str, paper: str) -> int | None:
     return None
 
 
+DM_ORIENTATION, DM_PAPERSIZE, DM_PAPERLENGTH, DM_PAPERWIDTH, DM_DEFAULTSOURCE = 0x1, 0x2, 0x4, 0x8, 0x200
+DMPAPER_USER, DMBIN_MANUAL = 256, 4
+_HAND_FED = ("manual", "manuel", "bypass", "by-pass", "multi", "mp ", "mpt", "slot", "hand", "priority", "special")
+
+
+def paper_trays(printer: str = "") -> list[tuple[int, str]]:
+    """[(Windows tray code, name)] the printer offers, e.g. (4, 'Manual Feed'). [] when they cannot be read."""
+    try:
+        import win32print
+        name = printer or win32print.GetDefaultPrinter()
+        h = win32print.OpenPrinter(name)
+        try:
+            port = win32print.GetPrinter(h, 2)["pPortName"]
+        finally:
+            win32print.ClosePrinter(h)
+        codes = win32print.DeviceCapabilities(name, port, 6)     # DC_BINS
+        names = win32print.DeviceCapabilities(name, port, 12)    # DC_BINNAMES
+        return [(int(c), str(n).split("\x00", 1)[0].strip()) for c, n in zip(codes, names)]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def choose_tray(printer: str, wanted: str = "", trays: list[tuple[int, str]] | None = None) -> tuple[int | None, str]:
+    """The tray for checks: the one named in settings, else the hand-fed slot (manual / bypass /
+    multi-purpose), else the second tray. (None, '') = let the printer choose."""
+    trays = paper_trays(printer) if trays is None else trays
+    wanted = (wanted or "").strip()
+    if wanted:
+        for code, name in trays:
+            if name.lower() == wanted.lower():
+                return code, name
+        return (int(wanted), wanted) if wanted.isdigit() else (None, "")
+    for code, name in trays:
+        if any(word in f"{name.lower()} " for word in _HAND_FED):
+            return code, name
+    for code, name in trays:
+        if code == DMBIN_MANUAL:
+            return code, name
+    if len(trays) >= 2:
+        return trays[1]
+    return None, ""
+
+
+def shift(image, right_mm: float, down_mm: float, dpi: int):
+    """The same picture moved right/down (negative = left/up) on a white page of the same size."""
+    from PIL import Image
+    dx, dy = round(right_mm / 25.4 * dpi), round(down_mm / 25.4 * dpi)
+    if not dx and not dy:
+        return image
+    page = Image.new("RGB", image.size, "white")
+    page.paste(image, (dx, dy))
+    return page
+
+
+def print_on_paper(image, title: str, *, dpi: int, printer: str = "", size_mm: tuple[float, float] = (175, 80),
+                   paper: str = "", tray: str = "", flip: bool = False, output_file: str = "") -> dict:
+    """Print a picture at its real size (``dpi``) on a small sheet such as a check, fed short edge first.
+
+    The paper is the check size (``size_mm``), or a paper the printer knows by name (``paper``), taken from
+    ``tray`` (see ``choose_tray``). A wide picture is turned to stand on the sheet; ``flip`` turns it 180
+    degrees if it comes out upside down. Returns {printer, paper, tray, warnings}."""
+    import win32con
+    import win32gui
+    import win32print
+    import win32ui
+    from PIL import ImageWin
+
+    name = printer or win32print.GetDefaultPrinter()
+    warnings: list[str] = []
+    img = image.convert("RGB")
+    if img.width > img.height:
+        img = img.rotate(90, expand=True)
+    if flip:
+        img = img.rotate(180)
+    short, long_ = sorted(float(v) for v in size_mm)
+    h = win32print.OpenPrinter(name)
+    try:
+        dm = win32print.GetPrinter(h, 2)["pDevMode"]
+        if dm is None:
+            raise RuntimeError(f"Cannot read the settings of {name}.")
+        code = paper_code(name, paper) if paper else None
+        if paper and code is None:
+            warnings.append(f"{name} has no paper '{paper}'; the check size is used.")
+        if code:
+            dm.PaperSize = code
+            dm.Fields |= DM_PAPERSIZE
+        else:
+            dm.PaperSize = DMPAPER_USER
+            dm.PaperWidth, dm.PaperLength = round(short * 10), round(long_ * 10)
+            dm.Fields |= DM_PAPERSIZE | DM_PAPERWIDTH | DM_PAPERLENGTH
+        dm.Orientation = 1
+        dm.Fields |= DM_ORIENTATION
+        bin_code, bin_name = choose_tray(name, tray)
+        if tray and bin_code is None:
+            warnings.append(f"{name} has no tray '{tray}'; the printer chooses.")
+        if bin_code is not None:
+            dm.DefaultSource = bin_code
+            dm.Fields |= DM_DEFAULTSOURCE
+        win32print.DocumentProperties(0, h, name, dm, dm, win32con.DM_IN_BUFFER | win32con.DM_OUT_BUFFER)
+    finally:
+        win32print.ClosePrinter(h)
+    dc = win32ui.CreateDCFromHandle(win32gui.CreateDC("WINSPOOL", name, dm))
+    try:
+        dpx, dpy = dc.GetDeviceCaps(88), dc.GetDeviceCaps(90)              # LOGPIXELSX / Y
+        offx, offy = dc.GetDeviceCaps(112), dc.GetDeviceCaps(113)          # PHYSICALOFFSETX / Y
+        sheet = (dc.GetDeviceCaps(110) / dpx * 25.4, dc.GetDeviceCaps(111) / dpy * 25.4)  # PHYSICALWIDTH / HEIGHT
+        if not code and (abs(sheet[0] - short) > 3 or abs(sheet[1] - long_) > 3):
+            warnings.append(f"{name} did not take the check size ({short:g} x {long_:g} mm) and used "
+                            f"{sheet[0]:.0f} x {sheet[1]:.0f} mm. Choose the check's Paper in Settings > Printing.")
+        w, ht = round(img.width * dpx / dpi), round(img.height * dpy / dpi)
+        dc.StartDoc(title[:120] or "Check", output_file or None)
+        dc.StartPage()
+        ImageWin.Dib(img).draw(dc.GetHandleOutput(), (-offx, -offy, w - offx, ht - offy))
+        dc.EndPage()
+        dc.EndDoc()
+    finally:
+        dc.DeleteDC()
+    paper_text = paper if code else f"{short:g} x {long_:g} mm"
+    announce(f"Printed {title} on {name} ({paper_text}, {bin_name or 'tray chosen by the printer'})")
+    return {"printer": name, "paper": paper_text, "tray": bin_name, "warnings": warnings,
+            "sheet_mm": tuple(round(v) for v in sheet)}
+
+
 def _gdi_print(images, title: str, rotate: bool = False) -> str:
     """Draw PIL images (one per page) on the default printer, fitted and centred."""
     import win32print

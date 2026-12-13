@@ -132,6 +132,7 @@ def test_full_check_flow_records_the_check_in_the_store(app, monkeypatch, tmp_pa
     FakePrinter.outputs.clear()
     monkeypatch.setattr(pay, "ExcelPrinter", FakePrinter)
     monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None, page=None: tmp_path / f"{label}.xlsx")
+    monkeypatch.setattr(pay, "output_check", lambda ctx, cfg, excel, path, label: excel.output(path, (1, 1)))
     monkeypatch.setattr(dialogs, "ask_text", lambda parent, prompt, default="", title="", secret=False: "1001")
 
     t = tab_of(app, "payments")
@@ -159,6 +160,7 @@ def test_failed_step_keeps_the_form(app, monkeypatch, tmp_path):
 
     monkeypatch.setattr(pay, "ExcelPrinter", Offline)
     monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None, page=None: tmp_path / f"{label}.xlsx")
+    monkeypatch.setattr(pay, "output_check", lambda ctx, cfg, excel, path, label: excel.output(path, (1, 1)))
     monkeypatch.setattr(dialogs, "ask_text", lambda *a, **k: "1")
     t = tab_of(app, "payments")
     t.beneficiary.set("acme")

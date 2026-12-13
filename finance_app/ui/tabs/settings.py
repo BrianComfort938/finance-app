@@ -82,10 +82,13 @@ FORMS: dict[str, list[tuple[str, list[tuple[str, str, str]]]]] = {
         ]),
         ("Checks", [
             ("printing.check_printer", "Printer", "printer"),
+            ("printing.check_tray", "Tray", "tray"),
+            ("printing.check_width", "Width", "mm"),
+            ("printing.check_height", "Height", "mm"),
             ("printing.check_paper", "Paper", "paper"),
-            ("printing.check_orientation", "Orientation", "choice:,portrait,landscape"),
-            ("printing.check_top", "Top", "mm"),
-            ("printing.check_left", "Left", "mm"),
+            ("printing.check_left", "Left", "offset"),
+            ("printing.check_top", "Top", "offset"),
+            ("printing.check_flip", "Flip", "bool"),
             ("printing.check_pause", "Prompt", "bool"),
         ]),
         ("Browser", [
@@ -168,7 +171,7 @@ class FormPage(ttk.Frame):
                     var = tk.StringVar()
                     ttk.Combobox(box, textvariable=var, values=kind[7:].split(","), state="readonly",
                                  width=22).grid(row=r, column=1, sticky="w")
-                elif kind in ("printer", "paper"):
+                elif kind in ("printer", "paper", "tray"):
                     var = tk.StringVar()
                     box_w = ttk.Combobox(box, textvariable=var, width=40)
                     box_w.configure(postcommand=lambda b=box_w, k=kind: b.configure(values=self._list_for(k)))
@@ -197,7 +200,9 @@ class FormPage(ttk.Frame):
         if kind == "printer":
             return [""] + printing.list_printers()
         printer = self.vars.get("printing.check_printer")
-        return [""] + [name for _code, name in printing.paper_sizes(printer.get().strip() if printer else "")]
+        name = printer.get().strip() if printer else ""
+        found = printing.paper_trays(name) if kind == "tray" else printing.paper_sizes(name)
+        return [""] + [label for _code, label in found]
 
     def _browse(self, var: tk.Variable, directory: bool) -> None:
         path = filedialog.askdirectory(parent=self) if directory else filedialog.askopenfilename(parent=self)
@@ -226,9 +231,9 @@ class FormPage(ttk.Frame):
                     out[key] = int(text.replace(",", "").replace(" ", "")) if text else 0
                 except ValueError:
                     raise ValueError(f"{self.labels[key]}: whole number required") from None
-            elif kind == "mm":
+            elif kind in ("mm", "offset"):
                 try:
-                    if text and float(text.replace(",", ".")) < 0:
+                    if text and float(text.replace(",", ".")) < 0 and kind == "mm":
                         raise ValueError
                 except ValueError:
                     raise ValueError(f"{self.labels[key]}: number of millimetres required") from None

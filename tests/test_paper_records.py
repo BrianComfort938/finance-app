@@ -66,14 +66,19 @@ def fields(**kw):
 
 
 # ----------------------------------------------------------------------------- numbers
-def test_numbers_are_given_in_order_and_never_reused(store):
+def test_numbers_count_per_period_and_are_never_reused(store):
     a, b = tx(store), tx(store)
     assert (a["number"], b["number"]) == (1, 2)
-    store.delete("transactions", b["id"])                     # voided, keeps its number
+    store.delete("transactions", a["id"])                     # voided: keeps its number, nothing shifts
+    assert store.get("transactions", b["id"])["number"] == 2
     assert tx(store)["number"] == 3
+    assert tx(store, period="008")["number"] == 1             # a new period starts at 1
+    assert tx(store, period="8")["number"] == 2               # '8' and '008' are the same period
     many = store.insert_many("transactions", [dict(beneficiary="X", date="2026-11-21", period="007", amount=1)] * 2)
     assert [r["number"] for r in many] == [4, 5]
     assert tx(store, number=40)["number"] == 40 and tx(store)["number"] == 41
+    moved = store.update("transactions", b["id"], {"period": "008"})   # moved: next number in its new period
+    assert moved["number"] == 3
 
 
 def test_old_transactions_are_numbered_oldest_first(store):
@@ -91,7 +96,7 @@ def test_old_transactions_are_numbered_oldest_first(store):
     assert by_id == {"old1": 1, "old2": 2, "old0": 3}
     assert wf.ensure_numbers(store) == 0
     assert tx(store)["number"] == 4
-    assert wf.number_text(7) == "0007" and wf.number_text(None) == ""
+    assert wf.number_text(7) == "7" and wf.number_text(None) == "" and wf.number_text(0) == ""
 
 
 # ----------------------------------------------------------------------------- the printed page
@@ -100,7 +105,7 @@ def test_record_page_has_the_number_and_more_receipts_get_their_own_page():
                                 account_label="400-5930 Food", description="Lunch", amount=5000, period="007",
                                 record_id="abc123", number=42, source="portal", receipts=[PNG] * 3,
                                 zone_pages=[PNG])
-    assert "0042" in page and "WF 007" in page and "abc123" in page
+    assert "</small>42</div>" in page and "WF 007" in page and "abc123" in page
     assert page.count('class="sheet"') == 3                    # 2 receipts, then 1 more, then the zone sheet
     assert page.count("data:image/png;base64") == 4
     assert "SIGNATURE DU PRESIDENT" in page and "20/11/2026" in page
@@ -119,14 +124,14 @@ def test_approve_prints_and_save_waits(cfg, store, monkeypatch):
     res, _ = run_sync(wf_cloud.approve, cfg, store, src, first, fields())
     rec = res["record"]
     assert rec["number"] == 1 and rec["receipt_status"] == "complete" and rec["printed_at"]
-    assert "0001" in printed[0]
+    assert "</small>1</div>" in printed[0]
     res, _ = run_sync(wf_cloud.approve, cfg, store, src, second, fields(beneficiary="Activity"), print_record=False)
     rec = store.get("transactions", res["record"]["id"])
     assert rec["receipt_status"] == "waiting" and not rec["printed_at"]
     # batch size 2: the third approval prints the cover sheet of the first two, with the two signatures
     res, _ = run_sync(wf_cloud.approve, cfg, store, src, third, fields(beneficiary="Temple trip"))
     cover = printed[-1]
-    assert res["batch"] and "Cover Sheet" in cover and "0001" in cover and "0002" in cover
+    assert res["batch"] and "Cover Sheet" in cover and "class='no'>1<" in cover and "class='no'>2<" in cover
     assert "Pres Kone" in cover and "Elder Palmer" in cover
 
 
@@ -172,7 +177,7 @@ def test_add_receipts_later_then_print(cfg, store, tmp_path, monkeypatch):
 
     done, _ = run_sync(wf_records.print_records, cfg, store, [rec])
     assert done[0]["receipt_status"] == "complete" and done[0]["printed_at"]
-    assert printed[0].count("data:image/png;base64") == 2 and wf.number_text(rec["number"]) in printed[0]
+    assert printed[0].count("data:image/png;base64") == 2 and f"</small>{rec['number']}</div>" in printed[0]
     wf_records.set_receipt_status(store, [rec], "waiting")
     assert store.get("transactions", rec["id"])["receipt_status"] == "waiting"
 
@@ -181,8 +186,8 @@ def test_request_form_rows_and_number_cell(store):
     req = wf.PaymentRequest("Sodeci", dt.date(2026, 11, 20), "cash", [wf.Line("Water", 9000, "03")], "007")
     assert wf.transaction_rows(req)[0]["receipt_status"] == "waiting"
     assert wf.transaction_rows(req, printed=True)[0]["receipt_status"] == "complete"
-    assert wf.paper_cells(req, [12])["F1"] == "N° 0012"
-    assert wf.paper_cells(req, [12, 13])["F1"] == "N° 0012-0013"
+    assert wf.paper_cells(req, [12])["F1"] == "N° 12"
+    assert wf.paper_cells(req, [12, 13])["F1"] == "N° 12-13"
     assert "F1" not in wf.paper_cells(req)
 
 
@@ -192,6 +197,6 @@ def test_period_and_chosen_cover_sheets(cfg, store):
     tx(store, beneficiary="B <i>", amount=-200)
     rows = wf.period_transactions(store, "007")
     page = wf_close.period_html(cfg, "007", rows)
-    assert "0001" in page and "0002" in page and "800 XOF" in page and "B &lt;i&gt;" in page
+    assert "class='no'>1<" in page and "class='no'>2<" in page and "800 XOF" in page and "B &lt;i&gt;" in page
     assert "Pres Kone" in page and "Signature" in page
     assert "Cover Sheet" in wf_close.cover_html(cfg, rows[:1])

@@ -253,19 +253,25 @@ class Store:
         self._emit(t.name)
         return [codec.decode_row(t, e) for e in prepared]
 
-    def _number(self, t: Table, prepared: list[dict]) -> None:
-        """Give rows without one the next number of each ``auto`` column (call with the lock held)."""
-        cols = [c.name for c in t.columns if c.auto]
-        if not cols or not any(r.get(c) is None for r in prepared for c in cols):
+    def _number(self, t: Table, prepared: list[dict], existing: list[dict] | None = None) -> None:
+        """Give rows without one the next number of each ``auto`` column, counted per ``auto_scope`` value.
+        Numbers are never reused: voided rows keep theirs. Call with the lock held."""
+        cols = [c for c in t.columns if c.auto]
+        if not cols or not any(r.get(c.name) is None for r in prepared for c in cols):
             return
-        existing = self.primary.all_rows(t)
+        existing = self.primary.all_rows(t) if existing is None else existing
         for c in cols:
-            top = max((codec.decode_value("int", r.get(c)) or 0 for r in existing), default=0)
-            top = max([top] + [r[c] for r in prepared if isinstance(r.get(c), int)])
+            tops: dict[str, int] = {}
+            for r in list(existing) + prepared:
+                n = codec.decode_value("int", r.get(c.name))
+                if isinstance(n, int):
+                    k = _scope_key(r.get(c.auto_scope)) if c.auto_scope else ""
+                    tops[k] = max(tops.get(k, 0), n)
             for r in prepared:
-                if r.get(c) is None:
-                    top += 1
-                    r[c] = top
+                if r.get(c.name) is None:
+                    k = _scope_key(r.get(c.auto_scope)) if c.auto_scope else ""
+                    tops[k] = tops.get(k, 0) + 1
+                    r[c.name] = tops[k]
 
     def update(self, table: str, row_id: str, changes: dict, *, audit: bool = True,
                undoable: bool = True) -> dict:
@@ -279,6 +285,12 @@ class Store:
             merged = codec.decode_row(t, before)
             merged.update(changes)
             codec.check_required(t, merged)
+            for c in t.columns:          # moved to another period: take the next number there
+                if (c.auto and c.auto_scope in changes and c.name not in changes
+                        and _scope_key(changes[c.auto_scope]) != _scope_key(before.get(c.auto_scope))):
+                    probe = {c.auto_scope: changes[c.auto_scope], c.name: None}
+                    self._number(t, [probe], [r for r in self.primary.all_rows(t) if r.get("id") != row_id])
+                    changes = {**changes, c.name: probe[c.name]}
             enc = codec.encode_row(t, {**changes, "updated_at": codec.now_iso()}, partial=True)
             self.primary.update(t, row_id, enc)
             self._mirror("update", t, {"id": row_id, "changes": enc})
@@ -593,6 +605,12 @@ class Store:
                 b.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _scope_key(v: Any) -> str:
+    """'7', '07' and '007' count as the same period."""
+    s = str(v if v is not None else "").strip()
+    return str(int(s)) if s.isdigit() else s.lower()
 
 
 def _sort_key(v: Any):

@@ -317,6 +317,7 @@ def flow(monkeypatch, cfg, tmp_path, store):
     FakePrinter.instances.clear()
     monkeypatch.setattr(pay, "ExcelPrinter", FakePrinter)
     monkeypatch.setattr(pay, "fill_workbook", lambda t, cells, label, sheet=None, page=None: tmp_path / f"{Path(t).stem}_{label}.xlsx")
+    monkeypatch.setattr(pay, "output_check", lambda ctx, cfg, excel, path, label: excel.output(path, (1, 1)))
     return store
 
 

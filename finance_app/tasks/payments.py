@@ -270,8 +270,7 @@ def print_check(ctx: TaskContext, cfg, p: Payment, printer: ExcelPrinter) -> Non
     if not load_check(ctx, cfg, p.beneficiary):
         raise _Skipped("the check was not printed")
     ctx.log("Creating the check...")
-    path = fill_workbook(CHECK_TEMPLATE, check_cells(p), f"check_{p.beneficiary}", page=check_page(cfg, ctx))
-    msg = printer.output(path, (1, 1), printer=check_printer(cfg))
+    msg = print_check_template(ctx, cfg, printer, CHECK_TEMPLATE, check_cells(p), f"check_{p.beneficiary}")
     ctx.log(f"Check {msg}")
 
 
@@ -281,53 +280,87 @@ def _render(cfg, template, cells, label, printer: ExcelPrinter) -> str:
 
 
 # =============================================================================== check paper
+CHECK_DPI = 300
+A4 = 9            # Excel only draws the check; any sheet size will do, the check is cut out of its corner
+
+
 def check_printer(cfg) -> str:
     return str(cfg.get("printing.check_printer") or "").strip()
 
 
-def _mm(cfg, key: str, label: str) -> float | None:
-    raw = str(cfg.get(key) or "").strip().replace(",", ".")
+def _mm(cfg, key: str, label: str, signed: bool = False) -> float | None:
+    raw = str(cfg.get(key) if cfg.get(key) is not None else "").strip().replace(",", ".")
     if not raw:
         return None
     try:
         value = float(raw)
     except ValueError:
         raise ValueError(f"Settings > Printing > {label}: enter a number of millimetres.") from None
-    if value < 0:
+    if value < 0 and not signed:
         raise ValueError(f"Settings > Printing > {label}: cannot be negative.")
     return value
 
 
-def check_page(cfg, ctx: TaskContext | None = None) -> dict:
-    """Paper, orientation and margins for the check (Settings > Printing > Checks). Empty = the template's."""
-    from ..core.printing import paper_code
-    page: dict[str, Any] = {"top": _mm(cfg, "printing.check_top", "Top"),
-                            "left": _mm(cfg, "printing.check_left", "Left")}
-    orientation = str(cfg.get("printing.check_orientation") or "").strip().lower()
-    if orientation in ("portrait", "landscape"):
-        page["orientation"] = orientation
-    paper = str(cfg.get("printing.check_paper") or "").strip()
-    if paper:
-        code = paper_code(check_printer(cfg), paper)
-        if code is None:
-            if ctx is not None:
-                ctx.warn(f"Paper '{paper}' is not offered by the check printer; the template's paper is used.")
-        else:
-            page["paper"] = code
-    return page
+def check_settings(cfg) -> dict:
+    """Settings > Printing > Checks: printer, tray, check size, paper, position and flip."""
+    width = _mm(cfg, "printing.check_width", "Width") or 175.0
+    height = _mm(cfg, "printing.check_height", "Height") or 80.0
+    return {"printer": check_printer(cfg), "tray": str(cfg.get("printing.check_tray") or "").strip(),
+            "size": (max(width, height), min(width, height)),
+            "paper": str(cfg.get("printing.check_paper") or "").strip(),
+            "right": _mm(cfg, "printing.check_left", "Left", signed=True) or 0.0,
+            "down": _mm(cfg, "printing.check_top", "Top", signed=True) or 0.0,
+            "flip": bool(cfg.get("printing.check_flip"))}
 
 
-def load_check(ctx: TaskContext, cfg, who: str = "") -> bool:
+def cut_check(image, size_mm: tuple[float, float], dpi: int = CHECK_DPI):
+    """The check out of the top left corner of the page Excel drew (the template's margins are measured from
+    the check's own edges), wide or tall like the template."""
+    long_, short = max(size_mm), min(size_mm)
+    w_mm, h_mm = (long_, short) if image.width >= image.height else (short, long_)
+    w, h = round(w_mm / 25.4 * dpi), round(h_mm / 25.4 * dpi)
+    return image.crop((0, 0, min(w, image.width), min(h, image.height)))
+
+
+def output_check(ctx: TaskContext, cfg, excel: ExcelPrinter, path, label: str) -> str:
+    """Print a filled check workbook on the check: Excel draws it, then it goes to the check printer at the
+    check's real size, from the check tray (Excel itself cannot choose a tray or a check-sized paper)."""
+    from ..core.office import page_image
+    from ..core.printing import print_on_paper, shift
+    s = check_settings(cfg)
+    picture = cut_check(page_image(excel, path, CHECK_DPI), s["size"])
+    if picture.width >= picture.height:
+        picture = shift(picture, s["right"], s["down"], CHECK_DPI)
+    else:                       # a tall template (utility checks): Left/Top still mean left/top of the check
+        picture = shift(picture.rotate(-90, expand=True), s["right"], s["down"], CHECK_DPI).rotate(90, expand=True)
+    res = print_on_paper(picture, label.replace("_", " "), dpi=CHECK_DPI, printer=s["printer"], size_mm=s["size"],
+                         paper=s["paper"], tray=s["tray"], flip=s["flip"])
+    for w in res["warnings"]:
+        ctx.warn(w)
+    return f"printed on {res['printer']} ({res['paper']}, {res['tray'] or 'tray chosen by the printer'})"
+
+
+def print_check_template(ctx: TaskContext, cfg, excel: ExcelPrinter, template, cells: dict, label: str) -> str:
+    """Fill a check template and print it on the check (print mode), or open/save the workbook (other modes)."""
+    if cfg.get("printing.mode", "print") != "print":
+        return excel.output(fill_workbook(template, cells, label), (1, 1))
+    return output_check(ctx, cfg, excel, fill_workbook(template, cells, label, page={"paper": A4}), label)
+
+
+def load_check(ctx: TaskContext, cfg, who: str = "", prompt: str = "") -> bool:
     """Ask for the check to be put in the printer (so nothing else prints on it). False = do not print it."""
     if cfg.get("printing.mode", "print") != "print" or not cfg.get("printing.check_pause", True):
         return True
-    where = check_printer(cfg) or "the printer"
-    return ctx.confirm(f"Put the check{(' for ' + who) if who else ''} in {where}, then press Yes to print it.\n\n"
-                       "No skips the check.", "Check")
+    from ..core.printing import choose_tray
+    tray = choose_tray(check_printer(cfg), str(cfg.get("printing.check_tray") or ""))[1]
+    where = (check_printer(cfg) or "the printer") + (f" ({tray})" if tray else "")
+    text = prompt.format(where=where) if prompt else (
+        f"Put the check{(' for ' + who) if who else ''} in {where}, then press Yes to print it.")
+    return ctx.confirm(text + "\n\nNo skips it.", "Check")
 
 
 def print_test_check(ctx: TaskContext, cfg) -> None:
-    """A sample check (on a check or on plain paper) to line up the paper settings."""
+    """A sample check (on a check or on plain paper) to line up the check settings."""
     sample = Payment("BENEFICIAIRE TEST", [Line("TEST", 123456, "")], today_dmy(), "")
     with ExcelPrinter(cfg.get("printing.mode", "print")) as printer:
         try:
@@ -471,7 +504,7 @@ def fill_journal(ctx: TaskContext, page, cfg, spec: JournalSpec, check_label: st
         if not bank:
             raise ValueError("bank label is not set")
         n = len(spec.lines)
-        page.locator('[ng-model="line.selectedAccount"]').nth(n).select_option(label=bank)
+        choose_account(page.locator('[ng-model="line.selectedAccount"]').nth(n), bank, bank)
         page.locator('[ng-model="line.description"]').nth(n).fill(spec.bank_description)
         page.locator('[ng-model="line.amountDisplayedToUser"]').nth(n).press_sequentially(str(int(spec.bank_amount)))
     st.run("fill the bank line", fill_bank)

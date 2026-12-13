@@ -189,6 +189,37 @@ class ExcelPrinter:
         return f"printed {path.name}"
 
 
+def page_image(printer: "ExcelPrinter", path: Path, dpi: int = 300):
+    """The first printed page of a workbook as a picture (Excel lays it out, exactly as it would print it)."""
+    import io
+
+    import fitz
+    from PIL import Image
+
+    path = Path(path)
+    pdf = path.with_suffix(".pdf")
+    app = printer._excel()
+    wb = app.books.open(str(path))
+    try:
+        wb.api.ActiveSheet.ExportAsFixedFormat(Type=0, Filename=str(pdf), IgnorePrintAreas=False,
+                                               OpenAfterPublish=False)
+    finally:
+        wb.close()
+    try:
+        doc = fitz.open(str(pdf))
+        try:
+            pix = doc[0].get_pixmap(matrix=fitz.Matrix(dpi / 72, dpi / 72), alpha=False)
+            return Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+        finally:
+            doc.close()
+    finally:
+        for f in (pdf, path) if printer.delete_after_print else (pdf,):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+
 def _set_active_printer(app, name: str) -> None:
     """Excel wants 'Printer on NeXX:'; try the plain name first, then the ports."""
     try:

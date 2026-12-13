@@ -341,17 +341,12 @@ def check_cells(total: int, kind: str, date: dt.date | None = None, vendor: str 
 
 def _print_check_side(ctx: TaskContext, cfg, printer: ExcelPrinter, template: str, cells: dict, label: str,
                       prompt: str) -> None:
-    """Print one side of a utility check on the check printer, after the check is put in (Settings > Printing)."""
-    from ..core.printing import paper_code
-    from .payments import check_printer
-    where = check_printer(cfg) or "the printer"
-    if (cfg.get("printing.mode", "print") == "print" and cfg.get("printing.check_pause", True)
-            and not ctx.confirm(prompt.format(where=where) + "\n\nNo skips it.", "Check")):
+    """Print one side of a utility check on the check, after it is put in (Settings > Printing > Checks)."""
+    from . import payments as pay
+    if not pay.load_check(ctx, cfg, prompt=prompt):
         ctx.warn(f"{label.replace('_', ' ')} not printed.")
         return
-    code = paper_code(check_printer(cfg), str(cfg.get("printing.check_paper") or ""))
-    render_and_output(cfg, UTILITY_TEMPLATES / template, cells, label, printer,
-                      page={"paper": code} if code else None, device=check_printer(cfg))
+    pay.print_check_template(ctx, cfg, printer, UTILITY_TEMPLATES / template, cells, label)
 
 
 def check_back_cells(chunk: Sequence[Bill], note: str = "") -> dict[str, Any]:

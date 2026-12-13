@@ -28,6 +28,7 @@ class Column:
     readonly: bool = False    # not editable in the grid
     help: str = ""
     auto: bool = False        # int column numbered 1, 2, 3... by the Store when a row is added without one
+    auto_scope: str = ""      # ...counted separately for each value of this column (e.g. each period)
 
     @property
     def title(self) -> str:
@@ -134,7 +135,7 @@ _TABLES: Sequence[Table] = (
 
     # ------------------------------------------------------------------ working fund
     Table("transactions", "Transactions", "Working fund", (
-        C("number", "int", "No.", width=55, readonly=True, auto=True),
+        C("number", "int", "No.", width=50, readonly=True, auto=True, auto_scope="period"),
         C("date", "date", "Date", required=True, width=95),
         C("period", "text", "Period", required=True, width=60),
         C("beneficiary", "text", "Beneficiary", required=True, width=180),

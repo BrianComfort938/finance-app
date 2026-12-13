@@ -237,14 +237,14 @@ def test_transactions_tab_lists_the_period_and_reprints(app, monkeypatch):
     tab = app.show_tab("wf_search")
     assert pump(app, lambda: len(tab.table) == 2)                 # the current period, newest first
     rows = [tab.table.row_data(i) for i in tab.table.tree.get_children()]
-    assert [r["number"] for r in rows] == [3, 1]
+    assert [r["number"] for r in rows] == [2, 1]                  # numbers count within the period
     assert "warn" in tab.table.tree.item(tab.table.tree.get_children()[0], "tags")
     printed = []
     monkeypatch.setattr(wf_records, "output_html", lambda ctx, cfg, page, name, keep=False: printed.append(page) or "ok")
     tab.table.tree.selection_set(tab.table.tree.get_children()[0])
     tab.print_selected()
     assert pump(app, lambda: app.store.get("transactions", waiting["id"])["receipt_status"] == "complete")
-    assert "0003" in printed[0]
+    assert "</small>2</div>" in printed[0]
     tab.all_periods.set(True)
     tab.search()
     assert pump(app, lambda: len(tab.table) == 3)

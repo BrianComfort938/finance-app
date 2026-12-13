@@ -8,6 +8,7 @@ import pytest
 from finance_app.core.config import Config
 from finance_app.core.runner import run_sync
 from finance_app.store import Store
+from finance_app.tasks import payments as pay
 from finance_app.tasks import utilities as U
 from finance_app.tasks.utilities import Bill
 
@@ -257,6 +258,8 @@ def test_create_prf_and_checks_flow(monkeypatch, cfg, store):
     outputs = []
     monkeypatch.setattr(U, "render_and_output",
                         lambda cfg, template, cells, label, printer=None, **k: outputs.append((template.name, cells, label)))
+    monkeypatch.setattr(pay, "print_check_template",
+                        lambda ctx, cfg, excel, template, cells, label: outputs.append((template.name, cells, label)))
     printed = []
     monkeypatch.setattr(U, "print_bill_images", lambda cfg, ids: printed.append(list(ids)))
     bills = [B("A #1", 1000, "111"), B("B #2", 2000, "222"), B("C #3", 3000, "333")]
@@ -286,6 +289,7 @@ def test_create_prf_and_checks_flow(monkeypatch, cfg, store):
 
 def test_create_flow_survives_store_error_and_missing_screenshot(monkeypatch, cfg, store):
     monkeypatch.setattr(U, "render_and_output", lambda *a, **k: None)
+    monkeypatch.setattr(pay, "print_check_template", lambda *a, **k: None)
 
     def no_image(cfg, ids):
         raise FileNotFoundError("Bill screenshot not found: 111.jpg")

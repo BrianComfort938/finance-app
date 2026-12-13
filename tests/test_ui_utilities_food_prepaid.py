@@ -243,6 +243,8 @@ def test_utilities_create_records_checks_and_marks_paid(app, monkeypatch):
     monkeypatch.setattr(U, "render_and_output", lambda *a, **k: "saved")
     monkeypatch.setattr(U, "print_bill_images", lambda cfg, ids: "saved")
     monkeypatch.setattr(U, "ExcelPrinter", lambda mode: type("P", (), {"close": lambda self: None})())
+    from finance_app.tasks import payments as pay
+    monkeypatch.setattr(pay, "print_check_template", lambda *a, **k: "saved")
     monkeypatch.setattr(messagebox, "askyesno", lambda *a, **k: True)
     from finance_app.ui import dialogs
     monkeypatch.setattr(dialogs, "ask_text", lambda *a, **k: k.get("default") or (a[2] if len(a) > 2 else "100"))

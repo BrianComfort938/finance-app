@@ -76,25 +76,31 @@ def period_transactions(store, period: Any, include_voided: bool = False) -> lis
 
 
 def ensure_numbers(store) -> int:
-    """Number the transactions recorded before numbers existed, oldest first. Returns how many."""
+    """Number the transactions recorded before numbers existed: 1, 2, 3... in each period, oldest first,
+    after any numbers the period already has. Returns how many."""
     with store._lock:                       # no new transaction can take a number meanwhile
         rows = store.list("transactions", include_voided=True)
         missing = [r for r in rows if not r.get("number")]
         if not missing:
             return 0
-        top = max((int(r["number"]) for r in rows if r.get("number")), default=0)
+        tops: dict[str, int] = {}
+        for r in rows:
+            if r.get("number"):
+                k = norm_period(r.get("period"))
+                tops[k] = max(tops.get(k, 0), int(r["number"]))
         missing.sort(key=lambda r: (str(r.get("recorded_at") or r.get("date") or ""), str(r.get("created_at") or "")))
         changes = {}
         for r in missing:
-            top += 1
-            changes[r["id"]] = {"number": top}
+            k = norm_period(r.get("period"))
+            tops[k] = tops.get(k, 0) + 1
+            changes[r["id"]] = {"number": tops[k]}
         return store.bulk_update("transactions", changes, note="transaction numbers")
 
 
 def number_text(n: Any) -> str:
-    """The transaction number as printed: 42 -> '0042'."""
+    """The transaction's number in its period, as printed ('' when it has none)."""
     try:
-        return f"{int(n):04d}"
+        return str(int(n)) if int(n) > 0 else ""
     except (TypeError, ValueError):
         return ""
 
@@ -276,7 +282,7 @@ def paper_cells(req: PaymentRequest, numbers: Iterable[Any] = ()) -> dict[str, A
     cells: dict[str, Any] = {"B1": req.beneficiary, "A2": PAPER_METHOD[req.method], "D2": date_text, "A16": date_text}
     nums = sorted(int(n) for n in numbers if n)
     if nums:
-        cells["F1"] = "N° " + number_text(nums[0]) + (f"-{number_text(nums[-1])}" if len(nums) > 1 else "")
+        cells["F1"] = f"N° {nums[0]}" + (f"-{nums[-1]}" if len(nums) > 1 else "")
     for i, line in enumerate(req.lines):
         cells[f"A{5 + i}"] = accounts.get(line.account).wf_label
         cells[f"B{5 + i}"] = line.description

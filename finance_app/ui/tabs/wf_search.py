@@ -120,7 +120,8 @@ class Tab(BaseTab):
             if text:
                 return wf.search_transactions(store, cfg, mode, text, all_periods=all_periods, add_prefix=add_prefix)
             rows = store.list("transactions") if all_periods else wf.period_transactions(store, wf.current_period(cfg))
-            rows.sort(key=lambda r: (int(r.get("number") or 0), str(r.get("recorded_at") or "")), reverse=True)
+            rows.sort(key=lambda r: (wf.norm_period(r.get("period")), int(r.get("number") or 0),
+                                     str(r.get("recorded_at") or "")), reverse=True)
             return rows
 
         self.run(task, name="Search", buttons=[self.search_btn], on_success=done, quiet_start=True)

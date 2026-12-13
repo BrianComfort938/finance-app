@@ -796,18 +796,18 @@ def batch_html(batch_id: str, rows: list[dict], cfg=None) -> str:
     one line per transaction with its number, so the president can sign one page for the whole stack."""
     stamps = sorted(s for s in ((r.get("recorded_at") or "").strip() for r in rows) if s)
     periods = sorted({(r.get("fund_period") or "").strip() for r in rows if (r.get("fund_period") or "").strip()})
-    numbers = sorted(int(r["number"]) for r in rows if str(r.get("number") or "").isdigit())
-    lines = [{"number": r.get("number"), "when": (r.get("recorded_at") or "")[:16].replace("T", " "),
+    lines = [{"period": wf.norm_period(r.get("fund_period")), "number": r.get("number"),
+              "when": (r.get("recorded_at") or "")[:16].replace("T", " "),
               "beneficiary": r.get("beneficiary"), "account": r.get("account_name"),
               "description": r.get("description"), "method": r.get("method"),
               "amount": _int_or_zero(r.get("amount")), "currency": r.get("currency") or "XOF"}
-             for r in sorted(rows, key=lambda r: (_int_or_zero(r.get("number")) or 10**9, r.get("recorded_at") or ""))]
-    span = f"No. {numbers[0]:04d} - {numbers[-1]:04d}" if numbers else ""
+             for r in sorted(rows, key=lambda r: (wf.norm_period(r.get("fund_period")),
+                                                  _int_or_zero(r.get("number")) or 10**9, r.get("recorded_at") or ""))]
     dates = f"{_fmt_day(stamps[0])} - {_fmt_day(stamps[-1])}" if stamps else ""
     meta = [str(cfg.get("mission.name") or "") if cfg is not None else "", f"Batch {batch_id}",
             f"WF period {', '.join(periods) or '-'}"]
     return sheet_html("Working Fund - Cover Sheet", lines, meta=meta,
-                      summary="   ".join(s for s in (span, dates) if s),
+                      summary=dates,
                       signers=print_signers(cfg) if cfg is not None else ())
 
 

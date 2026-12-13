@@ -273,7 +273,8 @@ def make_closure(ctx: TaskContext, cfg, store, period: Any, open_file: bool = Tr
 def sheet_rows(rows: Iterable[dict]) -> list[dict]:
     """Recorded transactions as cover-sheet lines, in number order."""
     out = []
-    for r in sorted(rows, key=lambda r: (int(r.get("number") or 10**9), str(r.get("recorded_at") or r.get("date") or ""))):
+    for r in sorted(rows, key=lambda r: (wf.norm_period(r.get("period")), int(r.get("number") or 10**9),
+                                         str(r.get("recorded_at") or r.get("date") or ""))):
         try:
             acct = accounts.get(r.get("account_code")).wf_label
         except KeyError:
@@ -283,7 +284,7 @@ def sheet_rows(rows: Iterable[dict]) -> list[dict]:
             when = dt.date.fromisoformat(str(when)[:10]).strftime("%d/%m/%Y")
         except ValueError:
             pass
-        out.append({"number": r.get("number"), "when": when, "beneficiary": r.get("beneficiary"), "account": acct,
+        out.append({"period": wf.norm_period(r.get("period")), "number": r.get("number"), "when": when, "beneficiary": r.get("beneficiary"), "account": acct,
                     "description": r.get("description"), "method": r.get("method"),
                     "amount": int(r.get("amount") or 0), "currency": "XOF"})
     return out

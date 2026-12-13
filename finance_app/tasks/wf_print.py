@@ -69,7 +69,7 @@ def sheet_html(title: str, rows: Iterable[dict], *, meta: Iterable[str] = (), su
                signers: Iterable[tuple[str, str]] = (), printed_at: dt.datetime | None = None) -> str:
     """A list of transactions for the paper file (cover sheet / period list), signed at the bottom.
 
-    rows: {number, when, beneficiary, account, description, method, amount, currency}
+    rows: {period, number, when, beneficiary, account, description, method, amount, currency}
     signers: [(role, name)] - one signature box each (e.g. the finance secretary and the mission president)."""
     esc = html.escape
     rows = list(rows)
@@ -78,9 +78,8 @@ def sheet_html(title: str, rows: Iterable[dict], *, meta: Iterable[str] = (), su
     body = []
     for r in rows:
         amt = int(r.get("amount") or 0)
-        no = r.get("number")
         body.append(
-            f"<tr><td class='no'>{esc(f'{int(no):04d}' if str(no or '').isdigit() else str(no or ''))}</td>"
+            f"<tr><td>{esc(str(r.get('period') or ''))}</td><td class='no'>{esc(str(r.get('number') or ''))}</td>"
             f"<td>{esc(str(r.get('when') or ''))}</td><td>{esc(str(r.get('beneficiary') or ''))}</td>"
             f"<td>{esc(str(r.get('account') or ''))}</td><td>{esc(str(r.get('description') or ''))}</td>"
             f"<td>{esc(str(r.get('method') or ''))}</td>"
@@ -102,7 +101,7 @@ table {{ width: 100%; border-collapse: collapse; table-layout: fixed; }}
 th, td {{ border: 1px solid #b9c0c8; padding: 1px 4px; font-size: 8.5px; line-height: 1.2; text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
 th {{ background: #e9edf0; font-size: 7.5px; color: #2d3c45; text-transform: uppercase; }}
-td.no {{ font-weight: bold; }} td.amt, th.amt {{ text-align: right; }} td.neg {{ color: #b3261e; }}
+td.no {{ font-weight: bold; font-size: 10px; }} td.amt, th.amt {{ text-align: right; }} td.neg {{ color: #b3261e; }}
 tbody tr:nth-child(even) td {{ background: #f6f8f9; }}
 tfoot td {{ font-weight: bold; border-top: 2px solid #2d3c45; background: #eef2f4; font-size: 10px; }}
 .signs {{ display: flex; gap: 10mm; margin-top: 10mm; page-break-inside: avoid; break-inside: avoid; }}
@@ -112,11 +111,11 @@ tfoot td {{ font-weight: bold; border-top: 2px solid #2d3c45; background: #eef2f
 .sig .line {{ border-top: 1px solid #888; margin-top: 11mm; padding-top: 1mm; font-size: 8px; color: #555; }}</style></head>
 <body><div class="hd"><h1>{esc(title)}</h1><div class="meta">{meta_html}<br>printed {printed}</div></div>
 <p class="range"><b>{len(rows)}</b> transaction{'' if len(rows) == 1 else 's'}{(' &nbsp;|&nbsp; ' + esc(summary)) if summary else ''}</p>
-<table><colgroup><col style="width:34px"><col style="width:84px"><col style="width:140px"><col style="width:150px">
-<col><col style="width:48px"><col style="width:86px"></colgroup>
-<thead><tr><th>No.</th><th>Date</th><th>Beneficiary</th><th>Account</th><th>Description</th><th>Method</th>
+<table><colgroup><col style="width:30px"><col style="width:30px"><col style="width:66px"><col style="width:140px">
+<col style="width:150px"><col><col style="width:46px"><col style="width:86px"></colgroup>
+<thead><tr><th>WF</th><th>No.</th><th>Date</th><th>Beneficiary</th><th>Account</th><th>Description</th><th>Method</th>
 <th class="amt">Amount</th></tr></thead><tbody>{''.join(body)}</tbody>
-<tfoot><tr><td colspan="6" class="amt">TOTAL</td><td class="amt{' neg' if total < 0 else ''}">{total:,} {esc(cur)}</td></tr></tfoot>
+<tfoot><tr><td colspan="7" class="amt">TOTAL</td><td class="amt{' neg' if total < 0 else ''}">{total:,} {esc(cur)}</td></tr></tfoot>
 </table>{f'<div class="signs">{sign}</div>' if sign else ''}</body></html>"""
 
 
