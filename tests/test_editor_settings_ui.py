@@ -187,3 +187,27 @@ def test_home_and_theme_switch(app):
     app.show_tab("data_editor")
     pump(app)
     assert app.tabs["home"] is not None
+
+
+def test_vendors_page_gets_the_imos_vendor_list(app, monkeypatch):
+    from finance_app.tasks import imos
+    from finance_app.ui import dialogs
+    rows = [{"label": "Adisc Limited (12680)", "name": "Adisc Limited", "number": "12680", "description": "",
+             "address": "", "kind": "General"}]
+    monkeypatch.setattr(imos, "fetch_vendors", lambda ctx, cfg: rows)
+    monkeypatch.setattr(dialogs, "confirm", lambda *a, **k: True)
+    shown = []
+    monkeypatch.setattr(dialogs, "info", lambda parent, msg, title="": shown.append(msg))
+    app.open("settings:vendors")
+    pump(app)
+    tab = app.tabs["settings"]
+    assert "imos" in tab.editors["vendors"].btns
+    app.open("settings:zones")
+    pump(app)
+    assert "imos" not in tab.editors["zones"].btns                     # only on the vendors page
+    app.open("settings:vendors")
+    pump(app)
+    tab.editors["vendors"].btns["imos"].invoke()
+    pump(app, lambda: shown)
+    assert shown and "Added: 1" in shown[0]
+    assert app.store.find_one("vendors", imos_name="Adisc Limited (12680)")["name"] == "ADISC LIMITED"

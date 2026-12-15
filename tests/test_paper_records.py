@@ -186,9 +186,23 @@ def test_request_form_rows_and_number_cell(store):
     req = wf.PaymentRequest("Sodeci", dt.date(2026, 11, 20), "cash", [wf.Line("Water", 9000, "03")], "007")
     assert wf.transaction_rows(req)[0]["receipt_status"] == "waiting"
     assert wf.transaction_rows(req, printed=True)[0]["receipt_status"] == "complete"
-    assert wf.paper_cells(req, [12])["F1"] == "N° 12"
-    assert wf.paper_cells(req, [12, 13])["F1"] == "N° 12-13"
+    big = wf.paper_cells(req, [12])["F1"]
+    assert big.value == "N° 12" and big.bold and big.size >= 20
+    assert wf.paper_cells(req, [12, 13])["F1"].value == "N° 12-13"
     assert "F1" not in wf.paper_cells(req)
+
+
+def test_paper_form_prints_the_number_big(monkeypatch, tmp_path):
+    from openpyxl import load_workbook
+    from finance_app.core import office
+    monkeypatch.setattr(office, "OUTPUT_DIR", tmp_path)
+    req = wf.PaymentRequest("Sodeci", dt.date(2026, 11, 20), "cash", [wf.Line("Water", 9000, "03")], "007")
+    path = office.fill_workbook(wf.PAPER_TEMPLATE, wf.paper_cells(req, [12]), "t")
+    ws = load_workbook(path).active
+    cell = ws["F1"]
+    assert cell.value == "N° 12" and cell.font.b and cell.font.sz >= 20 and cell.alignment.shrink_to_fit
+    assert ws.row_dimensions[1].height >= 30 and ws.column_dimensions["F"].width >= 22
+    assert ws["B1"].value == "Sodeci"
 
 
 # ----------------------------------------------------------------------------- cover sheets

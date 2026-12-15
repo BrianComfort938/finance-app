@@ -19,9 +19,11 @@ from ..core import accounts
 from ..core.office import (ExcelPrinter, amount_in_words, fmt_amount, fill_workbook, parse_dmy,
                            today_dmy)
 from ..core.runner import TaskCancelled, TaskContext
+from . import imos
 
 PAYMENT_URL = "https://imos.churchofjesuschrist.org/payment-creation/one-time/"
-JOURNAL_URL = "https://imos.churchofjesuschrist.org/journals/#!/create-new"
+JOURNAL_URL = imos.JOURNAL_URL
+JOURNAL_LIST_URL = imos.JOURNAL_LIST_URL
 
 PRF_TEMPLATE = TEMPLATE_DIR / "payment" / "prf_template.xlsx"
 CHECK_TEMPLATE = TEMPLATE_DIR / "payment" / "check_template.xlsx"
@@ -29,7 +31,7 @@ CHECK_TEMPLATE = TEMPLATE_DIR / "payment" / "check_template.xlsx"
 PRF_FIRST_ROW = 39
 MAX_LINES = 20            # rows 39..58 on the PRF template
 DB_TEXT_LIMIT = 45        # legacy truncated beneficiary / description to 45 characters
-ETRANSFER_DESC_LIMIT = 30  # maxlength of the IMOS e-payment description box
+ETRANSFER_DESC_LIMIT = imos.LINE_TEXT_LIMIT  # maxlength of an IMOS line description (journal and e-payment)
 
 CHECK, ETRANSFER, APARTMENT = "check", "etransfer", "apartment"
 KIND_LABELS = {CHECK: "Check", ETRANSFER: "E-transfer", APARTMENT: "Apartment"}
@@ -112,8 +114,9 @@ def validate_payment(p: Payment, *, kind: str, steps: Steps) -> tuple[list[str],
             errors.append(f"{who}, line {i}: amount must be more than zero.")
         if not accounts.is_valid(l.account):
             errors.append(f"{who}, line {i}: account is required.")
-        if kind == ETRANSFER and steps.imos and len(l.description) > ETRANSFER_DESC_LIMIT:
-            warns.append(f"{who}, line {i}: description is over {ETRANSFER_DESC_LIMIT} characters.")
+        if steps.imos and len(l.description) > ETRANSFER_DESC_LIMIT:
+            warns.append(f"{who}, line {i}: description is over {ETRANSFER_DESC_LIMIT} characters "
+                         f"(IMOS keeps the first {ETRANSFER_DESC_LIMIT}).")
     try:
         parse_dmy(p.invoice_date)
     except ValueError as e:
@@ -145,8 +148,6 @@ def validate_request(req: PaymentRequest, cfg, browser_alive: bool) -> tuple[lis
         errors.append("Sign in first.")
     if req.steps.print_prf and not (cfg.get("mission.finance_secretary") or "").strip():
         warns.append("Finance secretary is not set.")
-    if req.steps.imos and req.kind != ETRANSFER and not (cfg.get("finance.mission_bank_account") or "").strip():
-        warns.append("Bank label is not set.")
     return errors, warns
 
 
@@ -212,13 +213,18 @@ def check_cells(p: Payment) -> dict[str, Any]:
 
 
 # =============================================================================== journal / database text
+def check_label(check_number: str) -> str:
+    """'CHQ#3886230', as the mission writes check numbers in IMOS journal descriptions."""
+    return f"CHQ#{check_number}"
+
+
 def journal_description(p: Payment, check_number: str) -> str:
     first = p.lines[0].description if p.lines else ""
-    return f"{p.beneficiary} - {first} - CHQ{check_number}"[:254]
+    return f"{p.beneficiary} - {first} - {check_label(check_number)}"[:254]
 
 
 def bank_line_description(p: Payment, check_number: str) -> str:
-    return f"CHQ{check_number} {p.beneficiary}"
+    return f"{check_label(check_number)} {p.beneficiary}"[:imos.LINE_TEXT_LIMIT]
 
 
 def check_record(p: Payment, check_number: str, kind: str = CHECK) -> dict[str, Any]:
@@ -370,21 +376,15 @@ def print_test_check(ctx: TaskContext, cfg) -> None:
 
 
 # =============================================================================== Playwright (IMOS)
-def choose_account(select, label: str, numbers: str) -> None:
-    """Pick an account in an IMOS dropdown: its exact label, else the option that starts with its numbers
-    (so the long account name in Settings does not have to match IMOS word for word, or can be left blank)."""
-    try:
-        select.select_option(label=label, timeout=4000)
-        return
-    except Exception:  # noqa: BLE001 - fall back to the account numbers
-        pass
-    want = " ".join(numbers.split()).lower()
-    for i, text in enumerate(select.locator("option").all_inner_texts()):
-        t = " ".join(str(text).split()).lower()
-        if t.startswith(want) and not t[len(want):len(want) + 1].isdigit():
-            select.select_option(index=i)
-            return
-    raise ValueError(f"No account {numbers} in the IMOS list.")
+def choose_account(select, label: str = "", numbers: str = "", loose: str = "", name: str = "") -> None:
+    """Pick an account in an IMOS dropdown (see ``imos.pick_option``): its exact label, else its numbers,
+    so the account names in Settings do not have to match IMOS word for word, or can be left blank."""
+    options = select.locator("option")
+    options.nth(1).wait_for(state="attached", timeout=15000)      # the account list has loaded
+    i = imos.pick_option(options.all_inner_texts(), label=label, numbers=numbers, loose=loose, name=name)
+    if i is None:
+        raise ValueError(f"No account {numbers or loose or name or label} in the IMOS list.")
+    select.select_option(index=i)
 
 
 def _short(e: BaseException) -> str:
@@ -471,49 +471,88 @@ def journal_spec(p: Payment, check_number: str) -> JournalSpec:
                        bank_line_description(p, check_number), -int(p.total))
 
 
+def journal_field(page, kind: str, n: int):
+    """A field of journal line ``n`` (from 1): kind = account / description / amount."""
+    label = {"account": "Account", "description": "Line Description", "amount": "Amount"}[kind]
+    return page.locator(f'[data-testid="journal-{kind}-line-{n}"], [aria-label="{label} {n}"]').first
+
+
+def journal_line_count(page) -> int:
+    return page.locator('[data-testid^="journal-account-line-"]').count()
+
+
+def add_journal_lines(page, wanted: int) -> None:
+    """The form opens with two lines; the 'Add' button adds one at a time until there are ``wanted``."""
+    have = journal_line_count(page)
+    add = page.get_by_role("button", name="Add", exact=True)
+    for _ in range(max(wanted - have, 0)):
+        add.click()
+    if wanted > have:
+        journal_field(page, "account", wanted).wait_for(state="attached", timeout=5000)
+
+
+def fill_journal_line(page, n: int, description: str, amount: int, account: dict | None = None) -> None:
+    if account:
+        choose_account(journal_field(page, "account", n), **account)
+    journal_field(page, "description", n).fill(str(description)[:imos.LINE_TEXT_LIMIT])
+    journal_field(page, "amount", n).press_sequentially(str(int(amount)))
+
+
 def fill_journal(ctx: TaskContext, page, cfg, spec: JournalSpec, check_label: str = "") -> int:
-    """Fill the IMOS 'create journal' form and wait while the user reviews and submits it.
+    """Fill the IMOS 'Add a Journal Entry' form and wait while the user reviews and submits it.
 
     Runs on the browser thread (call through ``svc.call``). Returns the number of steps done by hand.
-    """
+    The lines are the payment lines, then the bank line (the credit) - the total must be zero."""
     st = Stepper(ctx)
     page.set_default_timeout(15000)
     prefix = str(cfg.get("finance.ledger_prefix") or "1389")
-    bank = (cfg.get("finance.mission_bank_account") or "").strip()
+    bank = imos.bank_choice(cfg.get("finance.mission_bank_account") or "")
 
-    st.run("open the journal entry page", lambda: page.goto(JOURNAL_URL))
+    def open_form():
+        page.goto(JOURNAL_URL)
+        journal_field(page, "account", 1).wait_for(state="attached", timeout=30000)
+    st.run("open the journal entry page", open_form)
     st.run("fill the journal description",
            lambda: page.locator('[maxlength="254"]').first.fill(spec.description[:254]))
+    st.run("add the journal lines", lambda: add_journal_lines(page, len(spec.lines) + 1))
 
-    def add_lines():
-        for _ in range(max(len(spec.lines) - 1, 0)):
-            page.get_by_role("button", name="ADD").first.click()
-    st.run("add the journal lines", add_lines)
-
-    for i, ln in enumerate(spec.lines):
+    for i, ln in enumerate(spec.lines, 1):
         def fill_line(i=i, ln=ln):
-            if ln.account:
-                a = accounts.get(ln.account)
-                choose_account(page.locator('[ng-model="line.selectedAccount"]').nth(i), a.journal_label(prefix),
-                               f"{a.ledger(prefix)} {a.dept} {a.acct}")
-            page.locator('[ng-model="line.description"]').nth(i).fill(ln.description)
-            page.locator('[ng-model="line.amountDisplayedToUser"]').nth(i).press_sequentially(str(int(ln.amount)))
-        st.run(f"fill journal line {i + 1}", fill_line)
+            account = imos.account_choice(accounts.get(ln.account), prefix) if ln.account else None
+            fill_journal_line(page, i, ln.description, ln.amount, account)
+        st.run(f"fill journal line {i}", fill_line)
 
-    def fill_bank():
-        if not bank:
-            raise ValueError("bank label is not set")
-        n = len(spec.lines)
-        choose_account(page.locator('[ng-model="line.selectedAccount"]').nth(n), bank, bank)
-        page.locator('[ng-model="line.description"]').nth(n).fill(spec.bank_description)
-        page.locator('[ng-model="line.amountDisplayedToUser"]').nth(n).press_sequentially(str(int(spec.bank_amount)))
-    st.run("fill the bank line", fill_bank)
+    st.run("fill the bank line", lambda: fill_journal_line(page, len(spec.lines) + 1, spec.bank_description,
+                                                            spec.bank_amount, bank))
 
     manual_accounts = [i + 1 for i, l in enumerate(spec.lines) if not l.account]
     extra = (f"\n\nPick the account for lines {manual_accounts}." if manual_accounts else "")
     ctx.pause(f"Review and submit the journal{(' ' + check_label) if check_label else ''}, then Continue.{extra}",
               title="Review")
     return st.failures
+
+
+def journal_reference(page, check_number: str, timeout: float = 15000) -> str:
+    """Open the IMOS journal list and read the Reference # ('1388J 1454') of the check's journal ('' if none)."""
+    page.goto(JOURNAL_LIST_URL)
+    page.locator('a[href*="/view/"]').first.wait_for(state="attached", timeout=timeout)
+    return imos.find_journal_ref(page.content(), check_number)
+
+
+def read_journal_ref(ctx: TaskContext, svc, check_number: str) -> str:
+    """The IMOS reference of a check's journal, read from the journal list. Never fails: '' when not found."""
+    try:
+        ref = svc.call(lambda page: journal_reference(page, check_number)) or ""
+    except TaskCancelled:
+        raise
+    except Exception as e:  # noqa: BLE001 - the journal itself is done; the reference is a bonus
+        ctx.warn(f"Could not read the IMOS journal number of check {check_number}: {_short(e)}")
+        return ""
+    if ref:
+        ctx.ok(f"Check {check_number} is journal {ref} in IMOS.")
+    else:
+        ctx.log(f"No journal for check {check_number} in the IMOS list yet.")
+    return ref
 
 
 def _select_payee_type(page) -> None:
@@ -523,15 +562,19 @@ def _select_payee_type(page) -> None:
         page.locator("select:has(option[value='ALL'])").first.select_option(value="ALL")
 
 
-def _select_vendor(page, name: str) -> None:
-    pattern = re.compile(re.escape(name), re.IGNORECASE)
-    try:
-        vendor_list = page.locator('(//select[contains(@class, "eden-form-part-input")])[3]')
-        text = vendor_list.locator("option").filter(has_text=pattern).first.text_content(timeout=6000).strip()
-    except Exception:  # noqa: BLE001 - find any select that has a matching option
-        vendor_list = page.locator("select").filter(has=page.locator("option", has_text=pattern)).first
-        text = vendor_list.locator("option").filter(has_text=pattern).first.text_content().strip()
-    vendor_list.select_option(label=text)
+def _select_vendor(page, name: str, imos_name: str = "") -> None:
+    """Choose the payee in whichever dropdown lists it (see ``imos.vendor_choice``)."""
+    selects = page.locator("select")
+    selects.first.wait_for(state="attached", timeout=15000)
+    for _ in range(12):                                   # the vendor list loads after the page
+        for k in range(selects.count()):
+            box = selects.nth(k)
+            i = imos.vendor_choice(box.locator("option").all_inner_texts(), name, imos_name)
+            if i is not None:
+                box.select_option(index=i)
+                return
+        page.wait_for_timeout(500)
+    raise ValueError(f"No vendor '{imos_name or name}' in the IMOS list. Add it in IMOS (or Settings > Vendors).")
 
 
 def _fill_date(page, date_text: str) -> None:
@@ -547,13 +590,14 @@ def _fill_date(page, date_text: str) -> None:
         field_.press_sequentially(str(d.year))
 
 
-def fill_etransfer(ctx: TaskContext, page, cfg, p: Payment) -> int:
-    """Fill the IMOS one-time e-payment form, then wait while the user reviews/submits it."""
+def fill_etransfer(ctx: TaskContext, page, cfg, p: Payment, imos_name: str = "") -> int:
+    """Fill the IMOS one-time e-payment form, then wait while the user reviews/submits it.
+    ``imos_name`` = the payee's name on IMOS, from the vendors table (Settings > Vendors > Get from IMOS)."""
     st = Stepper(ctx)
     page.set_default_timeout(15000)
     st.run("open the e-payment page", lambda: page.goto(PAYMENT_URL))
     st.run("choose 'All my vendors'", lambda: _select_payee_type(page))
-    st.run(f"select the vendor '{p.beneficiary}'", lambda: _select_vendor(page, p.beneficiary))
+    st.run(f"select the vendor '{p.beneficiary}'", lambda: _select_vendor(page, p.beneficiary, imos_name))
     st.run("set the invoice date", lambda: _fill_date(page, p.invoice_date))
 
     def add_rows():
@@ -565,8 +609,9 @@ def fill_etransfer(ctx: TaskContext, page, cfg, p: Payment) -> int:
     for i, l in enumerate(p.lines):
         def fill_line(i=i, l=l):
             a = accounts.get(l.account)
-            choose_account(page.locator(f"//table/tbody/tr[{i + 1}]//select"), a.etransfer_label, a.numbers)
-            page.locator('[maxlength="30"]').nth(i + 1).fill(l.description)
+            choose_account(page.locator(f"//table/tbody/tr[{i + 1}]//select"), a.etransfer_label, a.numbers,
+                           a.numbers)
+            page.locator('[maxlength="30"]').nth(i + 1).fill(l.description[:ETRANSFER_DESC_LIMIT])
             page.locator('//div[text()="XOF"]/preceding-sibling::span/input').nth(i).fill(str(int(l.amount)))
         st.run(f"fill payment line {i + 1}", fill_line)
 
@@ -652,19 +697,27 @@ def process_payments(ctx: TaskContext, cfg, svc, req: PaymentRequest, store=None
                     if duplicate and not ctx.confirm(
                             f"Check {number} is already recorded. Record again?", "Duplicate"):
                         raise _Skipped(f"check {number} is already recorded")
-                    log_check(store, p, number, req.kind)
+                    res["check_id"] = log_check(store, p, number, req.kind).get("id")
                     ctx.log(f"Recorded check {number} ({len(p.lines)} line(s)) in the checks register.")
                 _run_step(ctx, res, "Record check", log_it)
 
             if steps.imos:
                 if is_etransfer:
+                    payee = imos.imos_name_for(store, p.beneficiary)
                     _run_step(ctx, res, "Fill e-transfer",
-                              lambda p=p: svc.call(lambda page: fill_etransfer(ctx, page, cfg, p)))
+                              lambda p=p, payee=payee: svc.call(
+                                  lambda page: fill_etransfer(ctx, page, cfg, p, payee)))
                 else:
                     spec = journal_spec(p, number)
-                    _run_step(ctx, res, "Fill journal",
-                              lambda spec=spec, number=number: svc.call(
-                                  lambda page: fill_journal(ctx, page, cfg, spec, f"CHQ{number}")))
+                    if _run_step(ctx, res, "Fill journal",
+                                 lambda spec=spec, number=number: svc.call(
+                                     lambda page: fill_journal(ctx, page, cfg, spec, check_label(number)))):
+                        res["journal_ref"] = read_journal_ref(ctx, svc, number)
+                        if res["journal_ref"] and res.get("check_id"):
+                            try:
+                                store.update("checks", res["check_id"], {"journal_ref": res["journal_ref"]})
+                            except Exception as e:  # noqa: BLE001 - shown, the check itself is recorded
+                                ctx.warn(f"The journal number of check {number} could not be saved: {e}")
             if not res["failed"]:
                 ctx.ok(f"{p.beneficiary}: all steps completed.")
     ctx.progress(len(req.payments), len(req.payments), "Done")
@@ -677,6 +730,8 @@ def results_text(results: list[dict]) -> str:
         line = f"{r['beneficiary']}  {fmt_amount(r['total'])}"
         if r.get("check_number"):
             line += f" (check {r['check_number']})"
+        if r.get("journal_ref"):
+            line += f", journal {r['journal_ref']}"
         out.append(line)
         out.append("   done: " + (", ".join(r["done"]) or "-"))
         if r.get("skipped"):

@@ -272,9 +272,7 @@ def html_to_pdf(cfg, html_path: Path) -> bytes:
     opts.add_argument("--headless=new")
     opts.add_argument("--log-level=3")
     opts.add_experimental_option("excludeSwitches", ["enable-logging"])
-    exe = cfg.get("browser.chromedriver") if cfg is not None else ""
-    service = Service(exe, log_output="NUL") if exe and Path(exe).exists() else Service(log_output="NUL")
-    driver = webdriver.Chrome(service=service, options=opts)
+    driver = webdriver.Chrome(service=Service(log_output="NUL"), options=opts)
     try:
         driver.get(Path(html_path).resolve().as_uri())
         time.sleep(0.8)

@@ -123,6 +123,7 @@ def test_journal_selected_marks_done_after_user_continues(cfg, store, monkeypatc
     done = []
     monkeypatch.setattr(pay, "fill_journal",
                         lambda ctx, page, cfg, spec, label="": done.append((spec.description, len(spec.lines), label)) or 0)
+    monkeypatch.setattr(pay, "journal_reference", lambda page, number: "1388J 77" if number == "1" else "")
     svc = MagicMock(alive=True)
     svc.call.side_effect = lambda fn: fn(MagicMock())
     a = _add(store, "1", lines=[{"description": "A", "amount": 60, "account": "04"},
@@ -131,8 +132,10 @@ def test_journal_selected_marks_done_after_user_continues(cfg, store, monkeypatc
     rows = chk.list_checks(store, "pending")
     numbers, _ = run_sync(chk.journal_selected, cfg, svc, rows, store=store)
     assert sorted(numbers) == ["1", "5"]
-    assert sorted((d[1], d[2]) for d in done) == [(1, "CHQ5"), (2, "CHQ1")]
+    assert sorted((d[1], d[2]) for d in done) == [(1, "CHQ#5"), (2, "CHQ#1")]
     assert store.get("checks", a["id"])["status"] == "journaled" and store.get("checks", b["id"])["status"] == "journaled"
+    assert store.get("checks", a["id"])["journal_ref"] == "1388J 77"         # read back from the IMOS list
+    assert not store.get("checks", b["id"])["journal_ref"]
 
 
 def test_journal_selected_needs_browser_and_selection(cfg):

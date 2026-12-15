@@ -17,6 +17,8 @@ A GUI wrapper of multiple scripts written to automate finance secretary processe
 
 ### IMOS data
 - Sync the mission roster, apartments, and zones
+- Fill journal entries and read back their IMOS reference number
+- Get the vendor list (Settings > Vendors > Get from IMOS) so e-transfers pick the right payee
 
 ### Prepaid Utilties
 - Predict energy consumption per apartmnet and sum the mission's prepaid energy costs.

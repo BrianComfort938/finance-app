@@ -1,8 +1,8 @@
 """Browser automation helpers.
 
 * Selenium (``chrome_driver``) - used by the roster/balance downloads, sacred fund payments, zone refills,
-  utility bills, the portal keep-alive and the receipt printer. Selenium Manager downloads a matching
-  chromedriver automatically, so no ``chromedriver.exe`` path is needed (one can still be set in Settings).
+  utility bills, the portal keep-alive and the receipt printer. Selenium downloads the chromedriver
+  that matches the installed Chrome by itself (again after Chrome updates), so none is set up by hand.
 * Playwright (``PlaywrightService``) - used by the payment processor, exactly as the legacy script did.
 """
 from __future__ import annotations
@@ -43,9 +43,7 @@ def chrome_driver(cfg, *, download_dir: Path | None = None, kiosk_printing: bool
             "download.directory_upgrade": True,
             "safebrowsing.enabled": True,
         })
-    exe = cfg.get("browser.chromedriver")
-    service = Service(exe, log_output="NUL") if exe and Path(exe).exists() else Service(log_output="NUL")
-    return webdriver.Chrome(service=service, options=opts)
+    return webdriver.Chrome(service=Service(log_output="NUL"), options=opts)
 
 
 def wait_for(driver, locator: str, by: str = "xpath", timeout: float = 10, visible: bool = False):

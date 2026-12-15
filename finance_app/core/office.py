@@ -11,6 +11,7 @@ import datetime as dt
 import os
 import re
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -77,6 +78,42 @@ def day_first_dates(ws) -> int:
     return n
 
 
+@dataclass(frozen=True)
+class Styled:
+    """A cell value with its own look, for ``fill_workbook``: ``{"F1": Styled("N° 12", size=20, bold=True)}``.
+    ``row_height`` (points) and ``col_width`` (characters) make room for a big font; text that is still
+    too wide shrinks to fit the cell."""
+    value: Any
+    size: float | None = None
+    bold: bool = False
+    align: str = "right"
+    row_height: float | None = None
+    col_width: float | None = None
+
+
+def _put(ws, ref: str, value: Any) -> None:
+    if not isinstance(value, Styled):
+        ws[ref] = value
+        return
+    from copy import copy
+    from openpyxl.styles import Alignment
+
+    cell = ws[ref]
+    cell.value = value.value
+    font = copy(cell.font)
+    font.b = value.bold or font.b
+    if value.size:
+        font.sz = value.size
+    cell.font = font
+    cell.alignment = Alignment(horizontal=value.align, vertical="center", shrink_to_fit=True)
+    if value.row_height:
+        dim = ws.row_dimensions[cell.row]
+        dim.height = max(float(dim.height or 15), float(value.row_height))
+    if value.col_width:
+        col = ws.column_dimensions[cell.column_letter]
+        col.width = max(float(col.width or 8.43), float(value.col_width))
+
+
 def apply_page(ws, page: Mapping[str, Any] | None) -> None:
     """Override the template's page setup: paper (Windows paper code), orientation, top/left margin in mm."""
     if not page:
@@ -102,7 +139,7 @@ def fill_workbook(template: Path, cells: Mapping[str, Any], label: str = "docume
     wb = load_workbook(template)
     ws = wb[sheet] if sheet else wb.active
     for ref, value in cells.items():
-        ws[ref] = value
+        _put(ws, ref, value)
     day_first_dates(ws)
     apply_page(ws, page)
     stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")

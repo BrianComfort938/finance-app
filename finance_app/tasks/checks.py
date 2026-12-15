@@ -199,14 +199,16 @@ def journal_selected(ctx: TaskContext, cfg, svc, rows: Sequence[dict], store=Non
         ctx.progress(n - 1, len(items), f"Check {number} ({n} of {len(items)})")
         ctx.log(f"Journaling check {number}: {p.beneficiary} - {fmt_amount(p.total)} XOF")
         spec = pay.journal_spec(p, number)
-        svc.call(lambda page, spec=spec, number=number: pay.fill_journal(ctx, page, cfg, spec, f"CHQ{number}"))
+        svc.call(lambda page, spec=spec, number=number: pay.fill_journal(ctx, page, cfg, spec,
+                                                                         pay.check_label(number)))
         # fill_journal only returns after the user pressed Continue (= submitted it in IMOS)
+        ref = pay.read_journal_ref(ctx, svc, number)
         if store is not None and row.get("id"):
             try:
-                store.update("checks", row["id"], {"status": JOURNALED})
+                store.update("checks", row["id"], {"status": JOURNALED, **({"journal_ref": ref} if ref else {})})
             except Exception as e:  # noqa: BLE001 - the IMOS work is done; do not fail the whole task
                 ctx.warn(f"Check {number} was journaled but its status could not be saved: {e}")
         done.append(number)
-        ctx.ok(f"Check {number} marked as journaled.")
+        ctx.ok(f"Check {number} marked as journaled" + (f" ({ref})." if ref else "."))
     ctx.progress(len(items), len(items), "Done")
     return done

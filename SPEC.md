@@ -68,7 +68,8 @@ Decided with the user on 2026-11-14. Every part of the app follows this.
   to 150), never reused (voided rows keep theirs, so nothing shifts). A row moved to another period takes the
   next number there. Older rows are numbered once at start-up, oldest first. The number is printed large in
   the top right corner of every page of the record (with WF period), on the paper request form (F1), and on
-  every cover sheet, so a signed cover sheet points to each page of the stack.
+  every cover sheet, so a signed cover sheet points to each page of the stack. On the paper request form it
+  prints large and bold in the top right corner.
 - **Receipt status**: Review > Approve prints and marks it *complete* with the time printed; Review > Save
   records it as *waiting* (receipt still to come). Waiting rows are highlighted in the Data Editor and the
   Transactions tab. Receipts can be added later (Receipts...) and the record printed or reprinted (Print)
@@ -85,3 +86,23 @@ Decided with the user on 2026-11-14. Every part of the app follows this.
   Flip turns it upside down, Prompt asks for the check to be put in after the PRF has printed, and Test prints
   a sample. Open/save modes still give the workbook. Month-first date formats in templates print day first.
 - An account's long (IMOS) name is optional; IMOS dropdowns fall back to matching the account numbers.
+
+## IMOS pages (checked 2026-12-14 against saved copies of the North mission's pages)
+Selectors and page readers live in `tasks/imos.py`; its docstring lists what each page looks like.
+- **Journal entry** (`journals/#!/create-new`) was rebuilt in React. Lines are found by
+  `data-testid="journal-account|description|amount-line-N"`; the form opens with two lines and "Add" adds
+  more; a line description takes 30 characters (longer text is cut, with a warning first). Accounts are
+  picked by label, else by GLBU + Dept + account, else by Dept + account alone (another GLBU, renamed
+  accounts). The bank line uses Settings > Bank account: a label, its numbers ("900 1020") or blank for the
+  "Mission Bank Account" option. Check numbers are written `CHQ#3886230`, as the mission does by hand.
+- **Journal list** (`journals/#!/list`): after the journal is submitted the app reads its Reference #
+  ("1388J 1454") and saves it in the check's Journal column (Payment Processor and Checks > Journal).
+- **Roster** (`dynamic-roster`): Download is found by its `imos-dynamic-reports-download-button`; if the
+  file does not arrive the user is asked to finish the download. The export no longer has CIE / SODECI
+  Identifier: columns missing from an export keep the values already saved.
+- **Vendors** (`vendor-management/#!/vendors-list`): Settings > Vendors > Get from IMOS reads the list; a
+  vendor with the same name gets its exact IMOS name ("Adisc Limited (12680)"), the others are added, nothing
+  is deleted. E-transfers choose the payee by that IMOS name, else by the name with case, punctuation, "&"
+  and the vendor number ignored.
+- Not re-checked (no saved copy): the one-time e-payment form, presets / missionary payments (Sacred
+  Funds), the old one-time payment form (Zone Refills), and the sign-in page.

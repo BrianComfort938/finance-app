@@ -8,7 +8,9 @@ update_transfer, dev). Differences from the legacy script:
   TRUNCATE + INSERT, so a failure leaves the previous data untouched; a roster-only refresh keeps the
   stored balances, and a missionary keeps the same record id from one refresh to the next;
 * an empty ``House ID`` no longer crashes the import;
-* the balances header row is found by looking for ``Missionary ID`` instead of skipping 8 lines.
+* the balances header row is found by looking for ``Missionary ID`` instead of skipping 8 lines;
+* a column the roster export no longer has (IMOS dropped CIE / SODECI Identifier in 2026) keeps the
+  values already saved instead of being emptied.
 """
 from __future__ import annotations
 
@@ -30,11 +32,12 @@ CARD_URL = "https://card.churchofjesuschrist.org/psc/card/EMPLOYEE/ERP/c/C_MCMS.
 CARD_SEARCH_ID = "C_MCM_TRANS_WRK_C_SEARCH"
 CARD_DOWNLOAD_ID = "C_MCM_TRANS_WRK_C_DOWNLOAD"
 CARD_RESULT_XPATH = "/html/body/form/div[2]/div[4]/div[2]/div/div/div/div/div/div[2]/div"
-ROSTER_DOWNLOAD_XPATHS = [
-    '//*[@id="imos-page-wrapper-body"]/roster-list/imos-dynamic-reports-table-header/div/div[1]'
-    '/imos-dynamic-reports-download-button/button[1]',
-    "/html/body/app-root/imos-page-wrapper/div/roster-list/imos-dynamic-reports-table-header/div/div[1]"
-    "/imos-dynamic-reports-download-button/button[1]",
+# the roster's Download button, newest IMOS layout first: (how to find it, what to look for)
+ROSTER_DOWNLOAD_BUTTONS = [
+    ("css", "imos-dynamic-reports-download-button button"),
+    ("xpath", '//roster-list//button[normalize-space()="Download"]'),
+    ("xpath", '//*[@id="imos-page-wrapper-body"]/roster-list/imos-dynamic-reports-table-header/div/div[1]'
+              '/imos-dynamic-reports-download-button/button[1]'),
 ]
 
 # (roster column header in the IMOS export, old MySQL column, kind, missionaries-table column)
@@ -244,11 +247,23 @@ def read_balances(path: str | Path) -> list[tuple[str, float]]:
 
 
 # =============================================================================== record store
+def missing_columns(roster: Sequence[dict[str, Any]]) -> list[str]:
+    """Roster headers the app reads that this export does not have."""
+    present: set[str] = set()
+    for r in roster:
+        present.update(r)
+    return [header for header, *_ in ROSTER_COLUMNS if header not in present]
+
+
 def replace_roster(store, roster: Iterable[dict[str, Any]], keep_balances: bool = True) -> int:
     """Replace the whole transfer instance in one step. Returns the number of missionaries stored.
 
     A missionary already in the table keeps its record id (so edits / mirrors follow the person) and,
-    with ``keep_balances``, its balance - the roster export has no balance column."""
+    with ``keep_balances``, its balance - the roster export has no balance column. Columns the export
+    does not have at all keep their saved values too."""
+    roster = list(roster)
+    absent = set(missing_columns(roster))
+    kept = [col for header, _c, _k, col in ROSTER_COLUMNS if header in absent]
     records = [roster_row_to_record(r) for r in roster]
     records = [r for r in records if r.get("missionary_id") or r.get("last_name")]
     if not records:
@@ -261,6 +276,8 @@ def replace_roster(store, roster: Iterable[dict[str, Any]], keep_balances: bool 
             rec["created_at"] = prev.get("created_at")
             if keep_balances:
                 rec["balance"] = prev.get("balance")
+            for col in kept:
+                rec[col] = prev.get(col)
     return store.replace_all(TABLE, records, note="transfer instance roster")
 
 
@@ -348,9 +365,9 @@ def download_roster(ctx: TaskContext, cfg, driver, url: str, folder: Path = DOWN
     ctx.log("Opening the IMOS roster...")
     driver.get(url)
     clicked = False
-    for i, xp in enumerate(ROSTER_DOWNLOAD_XPATHS):
+    for i, (by, where) in enumerate(ROSTER_DOWNLOAD_BUTTONS):
         try:
-            wait_for(driver, xp, "xpath", timeout=30 if i == 0 else 8).click()
+            wait_for(driver, where, by, timeout=40 if i == 0 else 5, visible=True).click()
             clicked = True
             break
         except Exception:  # noqa: BLE001 - try the next known layout
@@ -358,7 +375,12 @@ def download_roster(ctx: TaskContext, cfg, driver, url: str, folder: Path = DOWN
     if not clicked:
         ctx.pause("Click Download in the browser, then Continue.", title="Download")
     ctx.log("Waiting for the roster download...")
-    got = wait_for_download(folder, existing, timeout=120)
+    try:
+        got = wait_for_download(folder, existing, timeout=60)
+    except TimeoutError:      # the button may open a choice (Excel / CSV) first
+        ctx.pause("Finish the download in the browser (choose Excel if it asks), then Continue.",
+                  title="Download")
+        got = wait_for_download(folder, existing, timeout=120)
     ctx.ok("Roster downloaded.")
     return _adopt(got, folder / dest_name)
 
@@ -434,6 +456,9 @@ def import_files(ctx: TaskContext, cfg, roster_path: str | Path | None = None,
         ctx.log(f"Reading roster: {Path(roster_path).name}")
         roster = read_roster(roster_path)
         ctx.log(f"{len(roster)} missionaries found. Updating the missionary list...")
+        gone = missing_columns(roster)
+        if gone:
+            ctx.log("Not in this roster (saved values kept): " + ", ".join(gone) + ".")
         result["roster"] = replace_roster(store, roster, keep_balances=True)
         mark_updated("roster")
         ctx.ok(f"Roster updated: {result['roster']} missionaries.")

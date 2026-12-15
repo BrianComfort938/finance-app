@@ -151,6 +151,12 @@ class FakeOptions:
     def all_inner_texts(self):
         return self.texts
 
+    def nth(self, _i):
+        return self
+
+    def wait_for(self, **_):
+        pass
+
 
 class FakeSelect:
     def __init__(self, texts):

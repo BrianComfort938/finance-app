@@ -52,6 +52,19 @@ def test_config_roundtrip(tmp_path):
     assert c2.table() == "transactions_2026"
 
 
+def test_old_chromedriver_setting_is_dropped(tmp_path):
+    """An old chromedriver.exe path broke Chrome after every update; Selenium now finds the driver itself."""
+    import json
+    p = tmp_path / "c.json"
+    p.write_text(json.dumps({"browser": {"chromedriver": r"C:\old\chromedriver.exe", "profile_dir": r"C:\prof"}}),
+                 encoding="utf-8")
+    c = Config(path=p, use_keyring=False)
+    assert c.get("browser.chromedriver") is None
+    assert c.get("browser.profile_dir") == r"C:\prof"        # the other browser setting is kept
+    c.save()
+    assert "chromedriver" not in p.read_text(encoding="utf-8")
+
+
 def test_context_cancel_on_none():
     class B(HeadlessBridge):
         def ask(self, *a, **k):

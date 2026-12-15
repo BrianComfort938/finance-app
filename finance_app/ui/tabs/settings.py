@@ -92,7 +92,6 @@ FORMS: dict[str, list[tuple[str, list[tuple[str, str, str]]]]] = {
             ("printing.check_pause", "Prompt", "bool"),
         ]),
         ("Browser", [
-            ("browser.chromedriver", "Driver", "path"),
             ("browser.profile_dir", "Profile", "dir"),
             ("urls.transfer_roster", "Roster", "str"),
             ("urls.soutien_roster", "Soutien", "str"),
@@ -396,8 +395,9 @@ class Tab(BaseTab):
         host = ttk.Frame(self.content)
         ttk.Label(host, text=dict(PAGES)[name], font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(0, 6))
         if name in TABLE_PAGES:
+            extra = (("imos", "Get from IMOS", self.vendors_from_imos),) if TABLE_PAGES[name] == "vendors" else ()
             ed = TableEditor(host, self.app, TABLE_PAGES[name], height=16,
-                             edit_accounts=(TABLE_PAGES[name] == "accounts"))
+                             edit_accounts=(TABLE_PAGES[name] == "accounts"), extra_actions=extra)
             ed.pack(fill="both", expand=True)
             self.editors[name] = ed
             return host
@@ -408,6 +408,22 @@ class Tab(BaseTab):
         form.pack(fill="both", expand=True)
         self.forms[name] = form
         return host
+
+    def vendors_from_imos(self) -> None:
+        """Read the IMOS vendor list into the vendors table (exact IMOS names for e-transfers)."""
+        from ...tasks import imos
+        if not self.confirm("Open IMOS and read the vendor list?\n\nVendors already here get their exact IMOS "
+                            "name; the others are added. Nothing is deleted.", "Vendors"):
+            return
+        ed = self.editors.get("vendors")
+
+        def done(res):
+            if ed is not None:
+                ed.refresh()
+            self.info(f"Added: {res['added']}\nLinked to their IMOS name: {res['linked']}", "Vendors")
+
+        self.run(imos.update_vendors, self.cfg, self.store, name="IMOS vendors",
+                 buttons=[ed.btns.get("imos")] if ed is not None else (), on_success=done)
 
     def _storage_page(self, host: ttk.Frame) -> tk.Widget:
         try:

@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterable
 
 from .. import TEMPLATE_DIR
 from ..core import accounts
-from ..core.office import fmt_amount, parse_amount, parse_dmy, render_and_output
+from ..core.office import Styled, fmt_amount, parse_amount, parse_dmy, render_and_output
 from ..core.runner import TaskContext
 
 METHODS: dict[str, str] = {"cash": "Cash", "wave": "Wave", "orange": "Orange"}
@@ -282,7 +282,8 @@ def paper_cells(req: PaymentRequest, numbers: Iterable[Any] = ()) -> dict[str, A
     cells: dict[str, Any] = {"B1": req.beneficiary, "A2": PAPER_METHOD[req.method], "D2": date_text, "A16": date_text}
     nums = sorted(int(n) for n in numbers if n)
     if nums:
-        cells["F1"] = f"N° {nums[0]}" + (f"-{nums[-1]}" if len(nums) > 1 else "")
+        cells["F1"] = Styled(f"N° {nums[0]}" + (f"-{nums[-1]}" if len(nums) > 1 else ""),
+                             size=24, bold=True, row_height=30, col_width=22)
     for i, line in enumerate(req.lines):
         cells[f"A{5 + i}"] = accounts.get(line.account).wf_label
         cells[f"B{5 + i}"] = line.description

@@ -142,6 +142,19 @@ def test_replace_roster_keeps_balances_and_record_ids(store):
     assert store.count("missionaries") == 1                                 # people who left are gone
 
 
+def test_columns_the_new_roster_dropped_keep_their_saved_values(store):
+    t.replace_roster(store, [_row(**{"CIE Identifier": "CIE-1", "SODECI Identifier": "SOD-1"})])
+    newer = _row(Zone="ABOBO")
+    del newer["CIE Identifier"], newer["SODECI Identifier"]          # IMOS no longer exports these
+    assert t.missing_columns([newer]) == ["CIE Identifier", "SODECI Identifier"]
+    t.replace_roster(store, [newer, dict(newer, ID=9)])
+    kept = store.find_one("missionaries", missionary_id="4242")
+    assert (kept["cie_identifier"], kept["sodeci_identifier"], kept["zone"]) == ("CIE-1", "SOD-1", "ABOBO")
+    assert store.find_one("missionaries", missionary_id="9")["cie_identifier"] is None
+    t.replace_roster(store, [_row()])                                  # an export that has them: replaced
+    assert store.find_one("missionaries", missionary_id="4242")["cie_identifier"] is None
+
+
 def test_replace_roster_refuses_empty(store):
     t.replace_roster(store, [_row()])
     with pytest.raises(ValueError):

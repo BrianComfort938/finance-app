@@ -138,8 +138,11 @@ def test_validate_request_browser_needed(cfg, one):
     errs, _ = pay.validate_request(req, cfg, browser_alive=False)
     assert any("Sign in" in e for e in errs)
     assert pay.validate_request(req, cfg, browser_alive=True)[0] == []
-    cfg.set("finance.mission_bank_account", "")
-    assert any("Bank label" in w for w in pay.validate_request(req, cfg, True)[1])
+    cfg.set("finance.mission_bank_account", "")                 # blank = the 'Mission Bank Account' option
+    assert pay.validate_request(req, cfg, True) == ([], [])
+    long = pay.Payment("ACME", [pay.Line("X" * 31, 10, "04")], "05/03/2026", "ELDER X")
+    warns = pay.validate_request(pay.PaymentRequest(pay.CHECK, [long], pay.Steps(imos=True)), cfg, True)[1]
+    assert any("over 30 characters" in w for w in warns)
 
 
 def test_summary_mentions_everything(one):
@@ -150,8 +153,10 @@ def test_summary_mentions_everything(one):
 
 # ----------------------------------------------------------------------------- journal / db text
 def test_journal_text(one):
-    assert pay.journal_description(one, "0042") == "ACME SARL - PLUMBING - CHQ0042"
-    assert pay.bank_line_description(one, "0042") == "CHQ0042 ACME SARL"
+    assert pay.journal_description(one, "0042") == "ACME SARL - PLUMBING - CHQ#0042"
+    assert pay.bank_line_description(one, "0042") == "CHQ#0042 ACME SARL"
+    long = pay.Payment("EKIE YAPI FRANCOIS ALEXIS", one.lines)
+    assert pay.bank_line_description(long, "3886230") == "CHQ#3886230 EKIE YAPI FRANCOIS"   # IMOS keeps 30
     spec = pay.journal_spec(one, "0042")
     assert spec.bank_amount == -12500
 
@@ -225,41 +230,112 @@ def test_stepper_propagates_cancel():
         pay.Stepper(ctx).run("x", lambda: (_ for _ in ()).throw(TaskCancelled()))
 
 
-def test_fill_journal_with_mock_page(cfg, one):
+class FakeSelect:
+    def __init__(self, options):
+        self.options, self.chosen = list(options), None
+
+    def locator(self, _sel):
+        outer = self
+
+        class Options:
+            def nth(self, _i):
+                return MagicMock()
+
+            def all_inner_texts(self):
+                return outer.options
+        return Options()
+
+    def select_option(self, index=None, value=None, **_):
+        self.chosen = self.options[index] if index is not None else value
+
+    def wait_for(self, **_):
+        pass
+
+
+class FakeJournalPage:
+    """Just enough of the new IMOS journal form (React, data-testid per line) for fill_journal."""
+    OPTIONS = ["Select an account", "1388 000 5461 Bank Fees", "1388 400 5862 Rent \u2013 Young Missionaries",
+               "1388 600 5772 Vehicle Maintenance and Repairs", "1388 900 1020-B01320 Mission Bank Account",
+               "1388 900 1925 Security Deposits"]
+
+    def __init__(self, lines=2):
+        self.lines = lines
+        self.selects, self.texts, self.typed = {}, {}, {}
+        self.description = None
+        self.goto = MagicMock()
+
+    def set_default_timeout(self, _ms):
+        pass
+
+    def get_by_role(self, role, name="", exact=False):
+        assert (role, name, exact) == ("button", "Add", True)
+        page = self
+
+        class Add:
+            def click(self):
+                page.lines += 1
+        return Add()
+
+    def locator(self, sel):
+        page = self
+        if sel.startswith('[data-testid^="journal-account-line-"]'):
+            return MagicMock(count=lambda: page.lines)
+        if sel == '[maxlength="254"]':
+            return MagicMock(first=MagicMock(fill=lambda v: setattr(page, "description", v)))
+        import re
+        kind, n = re.match(r'\[data-testid="journal-(\w+)-line-(\d+)"\]', sel).groups()
+        n = int(n)
+        assert n <= page.lines, f"line {n} does not exist"
+        if kind == "account":
+            box = page.selects.setdefault(n, FakeSelect(self.OPTIONS))
+        else:
+            box = MagicMock()
+            store = page.texts if kind == "description" else page.typed
+            box.fill.side_effect = lambda v, n=n: store.__setitem__(n, v)
+            box.press_sequentially.side_effect = lambda v, n=n: store.__setitem__(n, v)
+        return MagicMock(first=box)
+
+
+def test_fill_journal_on_the_new_imos_form(cfg):
+    cfg.set("finance.ledger_prefix", "1389")          # another mission's GLBU still finds 400 5862
     ctx, bridge = ctx_with()
-    page = MagicMock()
-    p = pay.Payment("ACME", [pay.Line("A", 100, "04"), pay.Line("B", 50, "52")])
-    failures = pay.fill_journal(ctx, page, cfg, pay.journal_spec(p, "9"), "CHQ9")
-    assert failures == 0
+    page = FakeJournalPage()
+    p = pay.Payment("KOUYATE MAMADOU", [pay.Line("2 MONTHS CAUTION 6 MONTHS ADVANCE NEW APT", 100, "04"),
+                                        pay.Line("DEPOSIT", 50, "52")])
+    assert pay.fill_journal(ctx, page, cfg, pay.journal_spec(p, "3886221"), "CHQ#3886221") == 0
     page.goto.assert_called_with(pay.JOURNAL_URL)
-    locator = page.locator
-    # account labels use the ledger prefix from settings
-    acct_calls = locator.return_value.nth.return_value.select_option.call_args_list
-    labels = [c.kwargs["label"] for c in acct_calls]
-    assert labels == ["1389 400 5862 Rent (Support)", "1389 900 1925 Security Deposits (Other)",
-                      "1389 900 1020 Mission Bank Account"]
-    amounts = [c.args[0] for c in locator.return_value.nth.return_value.press_sequentially.call_args_list]
-    assert amounts == ["100", "50", "-150"]
-    assert len(bridge.pauses) == 1 and "CHQ9" in bridge.pauses[0]           # final review pause only
-    # one extra ADD click for two lines
-    assert page.get_by_role.return_value.first.click.call_count == 1
+    assert page.lines == 3                                               # one 'Add' for two lines + bank
+    assert page.description == "KOUYATE MAMADOU - 2 MONTHS CAUTION 6 MONTHS ADVANCE NEW APT - CHQ#3886221"
+    assert [page.selects[n].chosen for n in (1, 2, 3)] == [
+        "1388 400 5862 Rent \u2013 Young Missionaries", "1388 900 1925 Security Deposits",
+        "1388 900 1020-B01320 Mission Bank Account"]
+    assert page.texts == {1: "2 MONTHS CAUTION 6 MONTHS ADVA", 2: "DEPOSIT", 3: "CHQ#3886221 KOUYATE MAMADOU"}
+    assert page.typed == {1: "100", 2: "50", 3: "-150"}                 # the total is zero
+    assert len(bridge.pauses) == 1 and "CHQ#3886221" in bridge.pauses[0]  # final review pause only
 
 
-def test_fill_journal_missing_bank_label_asks_for_manual_step(cfg, one):
-    cfg.set("finance.mission_bank_account", "")
+def test_fill_journal_finds_the_bank_account_from_any_setting(cfg, one):
+    for setting in ("", "1389 900 1020 Mission Bank Account", "900 1020", "1020", "Mission Bank Account"):
+        cfg.set("finance.mission_bank_account", setting)
+        ctx, bridge = ctx_with()
+        page = FakeJournalPage()
+        assert pay.fill_journal(ctx, page, cfg, pay.journal_spec(one, "1")) == 0, setting
+        assert page.selects[2].chosen == "1388 900 1020-B01320 Mission Bank Account"
+
+
+def test_fill_journal_wrong_bank_setting_asks_for_manual_step(cfg, one):
+    cfg.set("finance.mission_bank_account", "1388 900 9999 Nowhere")
     ctx, bridge = ctx_with()
-    pay.fill_journal(ctx, MagicMock(), cfg, pay.journal_spec(one, "1"), "CHQ1")
+    pay.fill_journal(ctx, FakeJournalPage(), cfg, pay.journal_spec(one, "1"))
     assert len(bridge.pauses) == 2 and "bank line" in bridge.pauses[0]
 
 
 def test_fill_journal_line_without_account_is_left_for_the_user(cfg):
     ctx, bridge = ctx_with()
-    page = MagicMock()
-    spec = pay.JournalSpec("d", [pay.Line("x", 10, "")], "b", -10)
-    pay.fill_journal(ctx, page, cfg, spec)
-    labels = [c.kwargs["label"] for c in page.locator.return_value.nth.return_value.select_option.call_args_list]
-    assert labels == ["1389 900 1020 Mission Bank Account"]          # only the bank line was selected
-    assert "Pick the account" in bridge.pauses[-1]
+    page = FakeJournalPage()
+    pay.fill_journal(ctx, page, cfg, pay.JournalSpec("d", [pay.Line("x", 10, "")], "b", -10))
+    assert page.selects[1].chosen is None and page.selects[2].chosen.endswith("Mission Bank Account")
+    assert page.texts[1] == "x" and "Pick the account" in bridge.pauses[-1]
 
 
 def test_etransfer_payee_type_falls_back_when_react_id_changes():
@@ -272,24 +348,59 @@ def test_etransfer_payee_type_falls_back_when_react_id_changes():
     working.select_option.assert_called_with(value="ALL")
 
 
-def test_fill_etransfer_with_mock_page(cfg, one):
-    ctx, bridge = ctx_with()
+def test_fill_etransfer_with_fake_page(cfg, one):
+    payee_type = FakeSelect(["All my vendors"])
+    vendors = FakeSelect(["Select", "Acme Sarl (77)", "Other (1)"])
+    account = FakeSelect(["Select", "600-5772 - Vehicle Maintenance and Repairs \u2013 Vehicles"])
+    selects = MagicMock()
+    selects.count.return_value = 2
+    selects.nth.side_effect = lambda k: [payee_type, vendors][k]
+    filled = {}
+
+    def box(name):
+        b = MagicMock()
+        b.fill.side_effect = lambda v: filled.__setitem__(name, v)
+        return b
+
+    def locator(sel):
+        if sel == '[id="_r_8_"]':
+            return payee_type
+        if sel == "select":
+            return selects
+        if "tbody/tr[1]" in sel:
+            return account
+        if sel == '[maxlength="30"]':
+            return MagicMock(nth=lambda i: box(f"description {i}"))
+        if "XOF" in sel:
+            return MagicMock(nth=lambda i: box(f"amount {i}"))
+        if sel == '[type="date"]':
+            return MagicMock(first=box("date"))
+        return MagicMock()
     page = MagicMock()
+    page.locator.side_effect = locator
+    ctx, bridge = ctx_with()
     assert pay.fill_etransfer(ctx, page, cfg, one) == 0
     page.goto.assert_called_with(pay.PAYMENT_URL)
-    labels = [c.kwargs.get("label") for c in page.locator.return_value.select_option.call_args_list]
-    assert "600-5772 - Vehicle Maintenance and Repairs (Vehicles)" in labels
-    date_fill = page.locator.return_value.first.fill
-    date_fill.assert_any_call("2026-03-05")
+    assert payee_type.chosen == "ALL" and vendors.chosen == "Acme Sarl (77)"
+    assert account.chosen.startswith("600-5772")                  # found by its numbers, name aside
+    assert filled == {"date": "2026-03-05", "description 1": "PLUMBING", "amount 0": "12500"}
     assert len(bridge.pauses) == 1
 
 
-def test_vendor_name_with_regex_characters_is_escaped():
+def test_vendor_is_picked_in_whichever_dropdown_lists_it():
+    payee_type = FakeSelect(["All my vendors", "Missionaries"])
+    vendors = FakeSelect(["Select", "Adisc Limited (12680)", "ACME (SARL) (55)", "Shelem Consulting and Services (11558)"])
+    selects = MagicMock()
+    selects.count.return_value = 2
+    selects.nth.side_effect = lambda k: [payee_type, vendors][k]
     page = MagicMock()
-    opt = page.locator.return_value.locator.return_value.filter
-    opt.return_value.first.text_content.return_value = " ACME (SARL) "
-    pay._select_vendor(page, "ACME (SARL)")        # would raise re.error if not escaped
-    page.locator.return_value.select_option.assert_called_with(label="ACME (SARL)")
+    page.locator.return_value = selects
+    pay._select_vendor(page, "ACME (SARL)")                          # regex characters are fine
+    assert vendors.chosen == "ACME (SARL) (55)" and payee_type.chosen is None
+    pay._select_vendor(page, "SHELEM CONSULTING & SERVICES")
+    assert vendors.chosen == "Shelem Consulting and Services (11558)"
+    pay._select_vendor(page, "ADISC", imos_name="Adisc Limited (12680)")
+    assert vendors.chosen == "Adisc Limited (12680)"
 
 
 # ----------------------------------------------------------------------------- the whole flow
@@ -360,7 +471,7 @@ def test_process_journal_uses_the_check_number(cfg, one, flow):
         run_sync(pay.process_payments, cfg, svc, req, store=flow, answers=["31"])
     finally:
         pay.fill_journal = orig
-    assert seen == [("ACME SARL - PLUMBING - CHQ31", "CHQ31")]
+    assert seen == [("ACME SARL - PLUMBING - CHQ#31", "CHQ#31")]
 
 
 def test_process_requires_open_browser(cfg, one, flow):

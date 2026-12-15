@@ -22,6 +22,11 @@ KEYRING_SERVICE = "finance_app"
 # Names of settings that are secrets (stored via keyring).
 SECRET_KEYS = ("db.password", "imos.password", "wave.pin", "cloud.mongodb_uri")
 
+# Settings that no longer exist; dropped from config.json the next time it is saved.
+# browser.chromedriver: Selenium downloads the chromedriver that matches Chrome, and an old
+# chromedriver.exe set here stopped working as soon as Chrome updated.
+RETIRED_KEYS = ("browser.chromedriver",)
+
 DEFAULTS: dict[str, Any] = {
     "mission": {
         "name": "",                         # e.g. Cote d'Ivoire Abidjan South Mission
@@ -73,7 +78,7 @@ DEFAULTS: dict[str, Any] = {
     "finance": {
         "unit_code": "IVC01",               # unit shown on PRF lines
         "ledger_prefix": "1389",            # first part of the ledger account
-        "mission_bank_account": "",         # exact IMOS journal label of the bank account
+        "mission_bank_account": "",         # IMOS journal bank account: label, numbers ("900 1020") or blank = "Mission Bank Account"
         "checks_table": "checks_2025",      # checks_db table used by utility bills / checks register
         "payment_checks_table": "checks",   # working_fund_db table the payment processor logs checks to
         "utility_prf_dept": "1385400",      # utility PRF ledger dept  (legacy value - verify)
@@ -87,7 +92,7 @@ DEFAULTS: dict[str, Any] = {
         "transfer_roster": "",              # IMOS roster view used to download the transfer instance
         "soutien_roster": "",
     },
-    "browser": {"chromedriver": "", "profile_dir": ""},
+    "browser": {"profile_dir": ""},
     "printing": {"mode": "print",           # print | open | save
                  "check_pause": True,       # ask for the check to be put in before printing it
                  "check_width": "175",      # check size in mm (standard cheque 175 x 80)
@@ -168,6 +173,8 @@ class Config:
                 try:
                     stored = json.loads(self.path.read_text(encoding="utf-8"))
                     self._data = _deep_merge(DEFAULTS, stored)
+                    for key in RETIRED_KEYS:
+                        self._pop(self._data, key)
                     # v2.1: the finance officer printed on PRFs is now the mission's finance secretary
                     officer = (stored.get("finance") or {}).get("finance_officer")
                     if officer and not self._data["mission"].get("finance_secretary"):
