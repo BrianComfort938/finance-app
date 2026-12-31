@@ -11,139 +11,96 @@
 <body>
   <header class="top">
     <div class="wrap">
-      <div class="top-row">
-        <h1>Working fund</h1>
-        <span class="label" id="missionCurrent">Not set</span>
-      </div>
+      <h1 class="sr">Working fund</h1>
       <nav class="tabs" role="tablist" aria-label="Sections">
         <button type="button" role="tab" id="tab-new" aria-controls="view-new" aria-selected="true">New</button>
         <button type="button" role="tab" id="tab-activity" aria-controls="view-activity" aria-selected="false">Activity <span class="counter hidden" id="waitingCount"></span></button>
         <button type="button" role="tab" id="tab-settings" aria-controls="view-settings" aria-selected="false">Settings</button>
       </nav>
+      <div id="missionField">
+        <select id="missionSelect" aria-label="Mission">
+          <option value="">Mission</option>
+          <option value="east">East</option>
+          <option value="south">South</option>
+          <option value="north">North</option>
+        </select>
+      </div>
     </div>
   </header>
 
   <main class="wrap">
-    <div id="outbox" class="flash hidden">
-      <span id="outboxText"></span>
-      <button type="button" id="syncBtn" class="btn small">Sync now</button>
-    </div>
-
     <section id="view-new" role="tabpanel" aria-labelledby="tab-new">
       <form id="txForm" autocomplete="off" novalidate>
-        <div class="field" id="missionField">
-          <span class="field-label">Mission</span>
-          <div class="segmented" id="missionRow" role="group" aria-label="Mission">
-            <button type="button" class="seg" data-mission="east">East</button>
-            <button type="button" class="seg" data-mission="south">South</button>
-            <button type="button" class="seg" data-mission="north">North</button>
+        <div class="presets" id="presetsRow" role="group" aria-label="Presets"></div>
+
+        <div class="cell ac" id="beneficiaryField">
+          <label class="field-label" for="beneficiary">Beneficiary</label>
+          <input id="beneficiary" type="text" autocomplete="off" autocapitalize="words" enterkeyhint="next">
+          <div class="ac-panel hidden" id="benAcPanel" role="listbox"></div>
+        </div>
+        <div class="cell ac" id="descriptionField">
+          <label class="field-label" for="description">Description</label>
+          <input id="description" type="text" autocomplete="off" enterkeyhint="next">
+          <div class="ac-panel hidden" id="descAcPanel" role="listbox"></div>
+        </div>
+        <div class="pair">
+          <div class="cell amount" id="amountField">
+            <button type="button" id="signBtn" class="sign-btn" aria-label="Switch between plus and minus">+</button>
+            <div class="amount-main">
+              <label class="field-label" for="amount">Amount (XOF)</label>
+              <input id="amount" type="text" inputmode="numeric" autocomplete="off" enterkeyhint="next">
+            </div>
+            <button type="button" id="amountNext" class="next-btn" tabindex="-1">Next</button>
           </div>
-          <p class="hint hidden" id="missionHint">This phone remembers the choice.</p>
-        </div>
-
-        <div class="field">
-          <span class="field-label">Presets</span>
-          <div class="presets-row" id="presetsRow"></div>
-        </div>
-
-        <div class="box">
-          <h2 class="box-head">Details</h2>
-          <div class="box-body">
-            <div class="field" id="beneficiaryField">
-              <label class="field-label" for="beneficiary">Beneficiary</label>
-              <div class="ac" id="benAc">
-                <input id="beneficiary" type="text" placeholder="Full name" autocomplete="off">
-                <div class="ac-panel hidden" id="benAcPanel" role="listbox"></div>
-              </div>
-            </div>
-            <div class="field">
-              <label class="field-label" for="description">Description</label>
-              <div class="ac" id="descAc">
-                <textarea id="description" rows="2" placeholder="Purpose of the expense" autocomplete="off"></textarea>
-                <div class="ac-panel hidden" id="descAcPanel" role="listbox"></div>
-              </div>
-            </div>
-            <div class="field" id="amountField">
-              <label class="field-label" for="amount">Amount</label>
-              <div class="amount-row">
-                <button type="button" id="signBtn" class="sign-btn" aria-label="Toggle positive or negative">+</button>
-                <input id="amount" type="text" inputmode="numeric" placeholder="0" autocomplete="off">
-                <span class="cur">XOF</span>
-              </div>
-              <div id="amountPreview" class="hidden"></div>
-            </div>
-            <div class="field" id="accountField">
+          <div class="cell" id="accountField">
+            <button type="button" class="combo-trigger" id="accountTrigger" aria-haspopup="listbox" aria-expanded="false">
               <span class="field-label" id="accountLabel">Account</span>
-              <div class="combo" id="accountCombo">
-                <button type="button" class="combo-trigger" id="accountTrigger" aria-labelledby="accountLabel accountTriggerLabel" aria-haspopup="listbox" aria-expanded="false">
-                  <span class="combo-value placeholder" id="accountTriggerLabel">Select an account</span>
-                  <svg class="chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-                </button>
-                <div class="combo-panel hidden" id="accountPanel">
-                  <input class="combo-filter" id="accountFilter" type="text" aria-label="Filter accounts" placeholder="Filter by code or name" autocomplete="off">
-                  <div class="combo-list" id="accountList" role="listbox"></div>
-                  <div class="combo-empty hidden" id="accountEmpty">No matching account</div>
-                </div>
-              </div>
-            </div>
-            <div class="field" id="methodField">
-              <span class="field-label">Method</span>
-              <div class="segmented" id="methodRow" role="group" aria-label="Method">
-                <button type="button" class="seg" data-method="cash">Cash</button>
-                <button type="button" class="seg" data-method="wave">Wave</button>
-                <button type="button" class="seg" data-method="orange">Orange Money</button>
-              </div>
-            </div>
+              <span class="combo-value" id="accountTriggerLabel"></span>
+            </button>
           </div>
         </div>
-
-        <div class="box">
-          <h2 class="box-head">Attachments</h2>
-          <div class="box-row">
-            <span class="field-label">Receipt</span>
-            <div class="photo-actions">
-            <label class="btn file-btn">Camera<input type="file" accept="image/*" capture="environment" id="receiptCam"></label>
-            <label class="btn file-btn">Upload<input type="file" accept="image/*" id="receiptGal"></label>
+        <div id="methodField">
+          <div class="segmented" id="methodRow" role="group" aria-label="Method">
+            <button type="button" class="seg" data-method="cash">Cash</button>
+            <button type="button" class="seg" data-method="wave">Wave</button>
+            <button type="button" class="seg" data-method="orange">Orange Money</button>
           </div>
+        </div>
+        <div class="row photos" id="photosRow">
+          <div class="cell photo" id="receiptField">
+            <span class="photo-label" id="receiptLabel">Receipt</span>
             <div id="receiptPreview" class="preview hidden"></div>
-          </div>
-          <div class="box-row hidden" id="secondReceiptField">
-            <span class="field-label" id="secondReceiptLabel">Wave receipt</span>
             <div class="photo-actions">
-            <label class="btn file-btn">Camera<input type="file" accept="image/*" capture="environment" id="secondCam"></label>
-            <label class="btn file-btn">Upload<input type="file" accept="image/*" id="secondGal"></label>
-          </div>
-            <div id="secondPreview" class="preview hidden"></div>
-          </div>
-          <div class="box-row">
-            <span class="field-label">Zone fund sheet</span>
-            <button type="button" id="addZoneFund" class="btn">Add zone fund</button>
-            <div id="zoneFundPreview" class="zone-fund hidden"></div>
-          </div>
-        </div>
-
-        <div class="box">
-          <h2 class="box-head">Signature</h2>
-          <div class="box-body">
-            <div id="sigPreview" class="sig-preview empty"><span class="sig-empty-text">No signature collected</span></div>
-            <p class="hint hidden" id="sigDefaultNote">Saved signature for this name. Sign again to replace it.</p>
-            <div class="photo-actions">
-              <button type="button" class="btn" id="collectSigBtn">Collect signature</button>
-              <button type="button" class="btn danger hidden" id="removeSigBtn">Remove</button>
+              <label class="file-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Camera</span><input type="file" accept="image/*" capture="environment" id="receiptCam" aria-label="Receipt, camera"></label>
+              <label class="file-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3z"/><path d="M4 18l5-6 4 4 3-3 4 5"/><circle cx="16" cy="9" r="1.3"/></svg><span>Upload</span><input type="file" accept="image/*" id="receiptGal" aria-label="Receipt, upload"></label>
             </div>
           </div>
+          <div class="cell photo hidden" id="secondReceiptField">
+            <span class="photo-label" id="secondReceiptLabel">Wave receipt</span>
+            <div id="secondPreview" class="preview hidden"></div>
+            <div class="photo-actions">
+              <label class="file-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h4l2-3h6l2 3h4v11H3z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Camera</span><input type="file" accept="image/*" capture="environment" id="secondCam" aria-label="Wave receipt, camera"></label>
+              <label class="file-btn"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3z"/><path d="M4 18l5-6 4 4 3-3 4 5"/><circle cx="16" cy="9" r="1.3"/></svg><span>Upload</span><input type="file" accept="image/*" id="secondGal" aria-label="Wave receipt, upload"></label>
+            </div>
+          </div>
+        </div>
+        <div class="row">
+          <button type="button" class="cell tool" id="collectSigBtn"><span class="field-label" id="sigLabel">Signature</span><span class="tool-value" id="sigPreview">Sign</span></button>
+          <button type="button" class="cell tool" id="addZoneFund"><span class="field-label" id="zoneLabel">Zone fund</span><span class="tool-value" id="zoneValue">Add</span></button>
         </div>
 
         <div class="save-bar">
-          <div class="wrap">
-            <div id="geoStatus" class="geo-status" aria-live="polite"></div>
-            <button type="submit" class="btn primary big" id="submitBtn">Save transaction</button>
-          </div>
+          <button type="submit" class="btn primary big" id="submitBtn">Save</button>
+          <div id="geoStatus" class="geo-status" aria-live="polite"></div>
         </div>
       </form>
     </section>
 
     <section id="view-activity" class="hidden" role="tabpanel" aria-labelledby="tab-activity">
+      <div id="outbox" class="flash hidden">
+        <span id="outboxText"></span>
+        <button type="button" id="syncBtn" class="btn small">Sync now</button>
+      </div>
       <div class="box">
         <div class="box-head"><h2>Wave balance <em id="waveMissionTag"></em></h2><button type="button" id="editWaveBtn" class="btn small">Set</button></div>
         <div class="box-body">
@@ -164,24 +121,33 @@
     <section id="view-settings" class="hidden" role="tabpanel" aria-labelledby="tab-settings">
       <div class="box">
         <h2 class="box-head">Settings</h2>
-        <div class="box-row split"><div><strong>Default signatures</strong><p class="hint">Used when the beneficiary matches a saved name and nobody has signed.</p></div><button type="button" id="openSigLib" class="btn small">Manage</button></div>
-        <div class="box-row split"><div><strong>Presets</strong><p class="hint">Buttons that fill in the form.</p></div><button type="button" id="openPresets" class="btn small">Manage</button></div>
+        <div class="box-row split"><div><strong>Saved signatures</strong><p class="hint">If nobody signs, the app uses the one saved for that beneficiary.</p></div><button type="button" id="openSigLib" class="btn small">Manage</button></div>
+        <div class="box-row split"><div><strong>Presets</strong><p class="hint">One tap fills in the usual details.</p></div><button type="button" id="openPresets" class="btn small">Manage</button></div>
       </div>
       <div class="box">
         <h2 class="box-head">Stored on this phone</h2>
         <div class="box-body">
-          <p class="hint">Transactions waiting to sync, the last 10 saved for each mission, the Wave balance, presets, signatures and autofill are kept only in this browser. Clearing its site data deletes them, including transactions that have not synced.</p>
+          <p class="hint">This browser keeps your unsent transactions, the last 10 for each mission, the Wave balance, presets, signatures and autofill. Clearing its site data deletes all of it, including anything that hasn't synced yet.</p>
         </div>
       </div>
     </section>
   </main>
+
+  <div class="picker hidden" id="accountPanel" role="dialog" aria-modal="true" aria-label="Account">
+    <div class="picker-head">
+      <input id="accountFilter" type="text" aria-label="Find an account" placeholder="Code or name" autocomplete="off" enterkeyhint="next">
+      <button type="button" class="btn" id="accountCancel">Cancel</button>
+    </div>
+    <div class="combo-list" id="accountList" role="listbox"></div>
+    <div class="combo-empty hidden" id="accountEmpty">No account matches that.</div>
+  </div>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <div id="presetModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Presets">
     <div class="modal-card">
       <div class="modal-head"><h2>Presets</h2></div>
-      <p class="hint">A preset fills the details it has. It never fills receipts or the signature.</p>
+      <p class="hint">Tap a preset to use it. Presets don't add receipts or signatures.</p>
 
       <div id="presetManageList" class="preset-manage"></div>
 
@@ -227,30 +193,30 @@
     </div>
   </div>
 
-  <div id="sigLibModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Default signatures">
+  <div id="sigLibModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Saved signatures">
     <div class="modal-card">
-      <div class="modal-head"><h2>Default signatures</h2></div>
-      <p class="hint">Used when the beneficiary matches a saved name and nobody has signed.</p>
+      <div class="modal-head"><h2>Saved signatures</h2></div>
+      <p class="hint">If nobody signs, the app uses the one saved for that beneficiary.</p>
 
       <div id="sigLibList" class="sig-lib-list"></div>
 
       <div class="preset-form">
         <div class="field">
           <label class="field-label" for="sigLibName">Name</label>
-          <input id="sigLibName" type="text" placeholder="Full name on the beneficiary field" autocomplete="off">
+          <input id="sigLibName" type="text" placeholder="As written under Beneficiary" autocomplete="off">
         </div>
         <div class="field">
           <span class="field-label">Signature</span>
           <div id="sigLibPreview" class="sig-preview empty"><span class="sig-empty-text">No signature</span></div>
           <div class="photo-actions">
-            <button type="button" class="btn" id="sigLibCollect">Collect signature</button>
+            <button type="button" class="btn" id="sigLibCollect">Sign</button>
             <button type="button" class="btn hidden" id="sigLibRemove">Remove</button>
           </div>
         </div>
       </div>
 
       <div class="modal-actions">
-        <button type="button" id="sigLibCancelEdit" class="btn hidden">Cancel edit</button>
+        <button type="button" id="sigLibCancelEdit" class="btn hidden">Stop editing</button>
         <span class="spacer"></span>
         <button type="button" id="sigLibClose" class="btn">Close</button>
         <button type="button" id="sigLibSave" class="btn primary">Save signature</button>
@@ -261,7 +227,7 @@
   <div id="zoneModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Add zone fund">
     <div class="modal-card">
       <div class="modal-head"><h2>Add zone fund</h2></div>
-      <p class="hint">The account is set from the type. Enter the beneficiary and amount as usual.</p>
+      <p class="hint">This also picks the account. You still enter the beneficiary and amount.</p>
       <div class="field">
         <label class="field-label" for="zoneSelect">Zone</label>
         <select id="zoneSelect" class="zone-select"></select>
@@ -275,6 +241,7 @@
       </div>
       <div class="modal-actions">
         <span class="spacer"></span>
+        <button type="button" id="zoneRemove" class="btn danger hidden">Remove</button>
         <button type="button" id="zoneCancel" class="btn">Cancel</button>
         <button type="button" id="zoneConfirm" class="btn primary">Attach</button>
       </div>
@@ -284,7 +251,7 @@
   <div id="sigModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Signature">
     <div class="modal-card sig-card">
       <div class="modal-head"><h2>Signature</h2></div>
-      <p class="hint">Sign inside the box below.</p>
+      
       <div id="sigCanvasWrap" class="sig-canvas-wrap"><canvas id="sigCanvas"></canvas></div>
       <div class="modal-actions">
         <button type="button" id="sigClear" class="btn">Clear</button>
