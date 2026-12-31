@@ -140,6 +140,7 @@ class FinanceApp(tk.Tk):
             self._append_log(self.store_error, "error")
         if self.numbered:
             self._append_log(f"Numbered {self.numbered} transaction(s) recorded before numbers existed.", "ok")
+        self.setup = None                      # the first-time questions, while they are open
         self.update_requested = False          # main() starts the updater once the window has closed
         if background:
             self.after(4000, self._background_start)
@@ -194,7 +195,7 @@ class FinanceApp(tk.Tk):
     def _offer_update(self, quiet: bool = False) -> None:
         if quiet and not updates.due():
             return                              # already answered today
-        if quiet and (self.runner.running_names or self.grab_current()):
+        if quiet and (self.setup or self.runner.running_names or self.grab_current()):
             self.after(5 * 60 * 1000, self._offer_update, True)     # not in the middle of a task
             return
         updates.done_today()
@@ -332,12 +333,33 @@ class FinanceApp(tk.Tk):
 
     def _menu_help(self, m: tk.Menu) -> None:
         m.add_command(label="Guide", command=lambda: os.startfile(str(APP_DIR / "README.md")))
-        m.add_command(label="Setup", command=lambda: self.show_tab("home"))
+        m.add_command(label="Setup", command=self.open_setup)
         m.add_command(label="Shortcuts", command=self._shortcuts)
         m.add_command(label="Update", command=self.check_updates)
         m.add_separator()
         m.add_command(label="About", command=lambda: messagebox.showinfo(
             "About", f"{APP_NAME} {APP_VERSION}\n{DATA_DIR}", parent=self))
+
+    # ------------------------------------------------------------------ first-time setup
+    def open_setup(self) -> None:
+        """The setup questions, in place of the whole window until they are done."""
+        if self.setup:
+            return
+        if self.runner.running_names:
+            messagebox.showinfo("Setup", "A task is running. Open setup when it is finished.", parent=self)
+            return
+        from .setup import SetupFlow
+        self.banner.pack_forget()
+        self.outer.pack_forget()
+        self.setup = SetupFlow(self, self._close_setup)
+        self.setup.pack(fill="both", expand=True)
+
+    def _close_setup(self) -> None:
+        self.setup.destroy()
+        self.setup = None
+        self.banner.pack(fill="x", side="top")
+        self.outer.pack(fill="both", expand=True)
+        self.show_tab("home")
 
     # ------------------------------------------------------------------ layout
     def _build_layout(self) -> None:
@@ -499,6 +521,8 @@ class FinanceApp(tk.Tk):
     def _on_shortcut_key(self, event):
         if event.state & 0x0004 or event.state & 0x20000 or event.state & 0x0008:   # Ctrl / Alt
             return None
+        if self.setup:
+            return None
         ch = (event.char or "").lower()
         if not ch.isalpha() or len(ch) != 1:
             return None
@@ -524,6 +548,8 @@ class FinanceApp(tk.Tk):
 
     def open(self, target: str) -> None:
         """'tab:<module>', 'settings:<page>', 'editor:<table>', 'report:<name>'."""
+        if self.setup:
+            return
         kind, _, name = target.partition(":")
         if kind == "tab":
             self.show_tab(name)
@@ -731,6 +757,9 @@ class FinanceApp(tk.Tk):
 
 def main() -> None:
     app = FinanceApp()
+    from ..tasks.setup import needed
+    if needed(app.cfg, app.store):
+        app.open_setup()
     app.mainloop()
     if app.update_requested:
         updates.start("--update")

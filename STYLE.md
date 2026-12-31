@@ -1,8 +1,8 @@
 # Interface copy rules (decided with the user, 2026-11-14)
 
 1. **No help text.** No tab descriptions, hints under fields, intro paragraphs, explanatory muted
-   labels, notes, or "(double-click...)" asides in titles. Only exception: the descriptions next to
-   the Quick start buttons on Home.
+   labels, notes, or "(double-click...)" asides in titles. Only exceptions: the descriptions next to
+   the Quick start buttons on Home, and the first-time setup, which assumes nothing is known.
    Keep: titles, field labels, button labels, column headings, data, and dialog messages that ask a
    question or report an error (short).
 2. **One word whenever one word works.** Save, Print, Approve, Reject, Refresh, Search, Add, Delete,

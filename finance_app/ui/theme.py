@@ -109,6 +109,8 @@ def apply(root: tk.Misc, theme_mode: str = "light", size: int | None = None) -> 
     s.configure("TLabel", background=p["bg"], foreground=p["fg"])
     s.configure("Title.TLabel", font=("Segoe UI", size + 6, "bold"))
     s.configure("Muted.TLabel", foreground=p["muted"])
+    s.configure("Bold.TLabel", font=bold)
+    s.configure("Question.TLabel", font=("Segoe UI", size + 10, "bold"))
     s.configure("Group.TLabel", font=("Segoe UI", max(7, size - 2), "bold"), foreground=p["muted"],
                 background=p["sidebar_bg"])
     s.configure("TButton", background=p["surface"], foreground=p["fg"], bordercolor=p["border"],
@@ -121,6 +123,9 @@ def apply(root: tk.Misc, theme_mode: str = "light", size: int | None = None) -> 
                                         ("active", p["accent_hover"])],
           foreground=[("disabled", p["disabled"])])
     s.configure("Danger.TButton", foreground=p["bad"])
+    for st, edge, back in (("Choice.TButton", p["border"], p["surface"]), ("ChoiceOn.TButton", p["accent"], p["nav_active"])):
+        s.configure(st, anchor="w", padding=(18, 14), font=("Segoe UI", size + 2), bordercolor=edge, background=back,
+                    lightcolor=back, darkcolor=back)
     # sidebar
     s.configure("Sidebar.TFrame", background=p["sidebar_bg"])
     s.configure("Sidebar.TLabel", background=p["sidebar_bg"], foreground=p["accent"], font=("Segoe UI", size + 2, "bold"))

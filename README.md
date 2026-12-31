@@ -30,5 +30,8 @@ A desktop app that wraps the scripts written to automate the finance secretary's
 ### Postpaid utilities
 - Find the power and water bills due across all missionary apartments.
 
+### First-time setup
+The first time the app opens, it asks for what it needs, one question at a time. Closing it partway keeps the answers so far. Records stay on the computer (SQLite), and a server can hold a second copy. To go through the questions again, open **Help > Setup**.
+
 ### Updating
 The app looks for a new version once a day. When there is one, it asks: **Update now** closes the app, updates it and opens it again. **Later** asks again the next day. Records and settings are kept. To check at any time, use **Help > Update**.

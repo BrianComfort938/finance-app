@@ -49,6 +49,7 @@ DEFAULTS: dict[str, Any] = {
              "label": "This computer (SQLite)", "enabled": True},
         ],
     },
+    "setup": {"done": False, "started": False, "step": "", "skipped": [], "answered": []},   # first-time questions
     "backup": {"enabled": True, "keep": 14, "folder": "data/backups", "last": ""},
     "view": {"theme": "light", "font_size": 10, "show_log": True, "show_sidebar": True},
     "cloud": {                              # working-fund portal (MongoDB Atlas) + old AWS flow
