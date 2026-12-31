@@ -1,4 +1,4 @@
-"""Portal Keep-Alive: one browser with the three IMOS tabs, refreshed regularly so you stay signed in."""
+"""Portal Keep-Alive: one browser with the three IMOS tabs, refreshed regularly so they stay signed in."""
 from __future__ import annotations
 
 import time

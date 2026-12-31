@@ -216,7 +216,7 @@ def get_google_creds(ctx: TaskContext, cfg):
         if not cred_file.exists():
             raise FileNotFoundError(f"Google credentials not found: {cred_file}")
         from google_auth_oauthlib.flow import InstalledAppFlow
-        ctx.log("Opening your browser to sign in to Google...")
+        ctx.log("Opening the browser to sign in to Google...")
         flow = InstalledAppFlow.from_client_secrets_file(str(cred_file), SCOPES)
         creds = flow.run_local_server(port=0)
         tok.parent.mkdir(parents=True, exist_ok=True)

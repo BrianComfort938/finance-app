@@ -86,6 +86,7 @@
         </div>
         <div class="row">
           <button type="button" class="cell tool" id="collectSigBtn"><span class="field-label" id="sigLabel">Signature</span><span class="tool-value" id="sigPreview">Sign</span></button>
+          <button type="button" class="cell tool hidden" id="secondSigBtn"><span class="field-label">Signature 2</span><span class="tool-value" id="secondSigPreview">Add</span></button>
           <button type="button" class="cell tool" id="addZoneFund"><span class="field-label" id="zoneLabel">Zone fund</span><span class="tool-value" id="zoneValue">Add</span></button>
         </div>
 
@@ -127,30 +128,33 @@
       <div class="box">
         <h2 class="box-head">Stored on this phone</h2>
         <div class="box-body">
-          <p class="hint">This browser keeps your unsent transactions, the last 10 for each mission, the Wave balance, presets, signatures and autofill. Clearing its site data deletes all of it, including anything that hasn't synced yet.</p>
+          <p class="hint">This browser keeps unsent transactions, the last 10 for each mission, the Wave balance, presets, signatures and autofill. Clearing its site data deletes all of it, including anything that hasn't synced yet.</p>
         </div>
       </div>
     </section>
   </main>
 
-  <div class="picker hidden" id="accountPanel" role="dialog" aria-modal="true" aria-label="Account">
+  <div class="picker hidden" id="accountPanel" tabindex="-1" role="dialog" aria-modal="true" aria-label="Account">
     <div class="picker-head">
-      <input id="accountFilter" type="text" aria-label="Find an account" placeholder="Code or name" autocomplete="off" enterkeyhint="next">
+      <input id="accountFilter" type="text" inputmode="numeric" aria-label="Search accounts" placeholder="Search" autocomplete="off" enterkeyhint="next">
+      <button type="button" class="btn" id="accountKeys" aria-label="Switch between numbers and letters">ABC</button>
       <button type="button" class="btn" id="accountCancel">Cancel</button>
     </div>
     <div class="combo-list" id="accountList" role="listbox"></div>
     <div class="combo-empty hidden" id="accountEmpty">No account matches that.</div>
   </div>
 
+  <div class="picker hidden" id="presetScreen" tabindex="-1" role="dialog" aria-modal="true" aria-label="All presets">
+    <div class="picker-head"><h2>All presets</h2><button type="button" class="btn" id="closePresets">Close</button></div>
+    <div id="presetManageList" class="preset-list"></div>
+    <div class="picker-foot"><button type="button" class="btn big" id="addPreset">Add preset</button></div>
+  </div>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <div id="presetModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Presets">
+  <div id="presetModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Add preset">
     <div class="modal-card">
-      <div class="modal-head"><h2>Presets</h2></div>
-      <p class="hint">Tap a preset to use it. Presets don't add receipts or signatures.</p>
-
-      <div id="presetManageList" class="preset-manage"></div>
-
+      <div class="modal-head"><h2>Add preset</h2></div>
       <div class="preset-form">
         <div class="field">
           <label class="field-label" for="pName">Preset name</label>
@@ -187,7 +191,7 @@
 
       <div class="modal-actions">
         <span class="spacer"></span>
-        <button type="button" id="cancelPreset" class="btn">Close</button>
+        <button type="button" id="cancelPreset" class="btn">Cancel</button>
         <button type="button" id="savePreset" class="btn primary">Save preset</button>
       </div>
     </div>
@@ -227,7 +231,7 @@
   <div id="zoneModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Add zone fund">
     <div class="modal-card">
       <div class="modal-head"><h2>Add zone fund</h2></div>
-      <p class="hint">This also picks the account. You still enter the beneficiary and amount.</p>
+      <p class="hint">This also picks the account. The beneficiary and amount are entered as usual.</p>
       <div class="field">
         <label class="field-label" for="zoneSelect">Zone</label>
         <select id="zoneSelect" class="zone-select"></select>

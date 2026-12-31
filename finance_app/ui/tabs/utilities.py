@@ -120,7 +120,7 @@ class Tab(BaseTab):
     # ------------------------------------------------------------------ step 1
     def scan(self) -> None:
         kind = self.kind.get()
-        if not self.confirm(f"Check all {U.kind_label(kind)} meters on Wave?\n\nHave your phone ready for the SMS code."):
+        if not self.confirm(f"Check all {U.kind_label(kind)} meters on Wave?\n\nKeep the phone for the SMS code nearby."):
             return
         save = self.save_db.get()
 

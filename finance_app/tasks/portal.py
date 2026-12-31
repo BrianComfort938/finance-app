@@ -1,7 +1,7 @@
 """Missionary portal keep-alive: three IMOS tabs in one browser that are kept signed in.
 
 Port of tasks/missionary_portal/handle-missionary-portal.py. The console key presses (1/2/3/q) became
-buttons, and the 10-minute refresh now skips the tab you are working in so a half-filled form is not lost.
+buttons, and the 10-minute refresh now skips the tab in use so a half-filled form is not lost.
 """
 from __future__ import annotations
 

@@ -39,8 +39,24 @@
     return "";
   }
 
-  const seriesKey = (name) => (name || "").slice(0, 3);
-  const seriesColor = (name, m) => (acctSeries(m)[seriesKey(name)] || {}).color || "#69757f";
+  // Every account code has its own colour, the same in every mission. Neighbouring codes get distant hues,
+  // and each is darkened until white text reads well on it.
+  const colors = {};
+  function accountColor(code) {
+    if (colors[code]) return colors[code];
+    const all = [...new Set([].concat(...Object.values(ACCOUNTS).map((a) => Object.keys(a.codes || {}))))].sort();
+    const i = Math.max(all.indexOf(code), 0), hue = Math.round(i * 137.5) % 360, sat = i % 2 ? 48 : 78;
+    let light = 46, rgb;
+    const channel = (n) => {
+      const k = (n + hue / 30) % 12, l = light / 100;
+      return l - (sat / 100) * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    };
+    const lin = (v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    do { light -= 1; rgb = [0, 8, 4].map(channel); }
+    while (1.05 / (0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]) + 0.05) < 5);
+    return (colors[code] = "#" + rgb.map((v) => Math.round(v * 255).toString(16).padStart(2, "0")).join(""));
+  }
+  const codeHtml = (code) => `<span class="code" style="background:${code ? accountColor(code) : "#59636e"}">${escapeHtml(code || "--")}</span>`;
 
   const cfg = window.WORKINGFUND_CONFIG || {};
   const CURRENCY = cfg.CURRENCY || "XOF";
@@ -76,6 +92,7 @@
   let zoneAttachState = "";
   let signature = null;
   let signatureIsDefault = false;
+  let secondSignature = null;
   let openSignaturePad = function () {};
   let mission = "";
   let saving = false;
@@ -137,10 +154,9 @@
   }
 
   function accountRowHtml(code) {
-    const name = acctCodes()[code];
-    const color = seriesColor(name);
-    return `<div class="combo-opt" role="option" data-code="${escapeHtml(code)}">` +
-      `<span class="dot" style="background:${color}"></span><span class="c-code">${escapeHtml(code)}</span><span class="c-name">${escapeHtml(acctLabel(code, name))}</span></div>`;
+    const m = /^(\d{3}-\d+) (.*)$/.exec(acctCodes()[code]) || ["", "", acctCodes()[code]];
+    return `<button type="button" class="combo-opt" role="option" data-code="${escapeHtml(code)}">${codeHtml(code)}` +
+      `<span class="c-text"><span class="c-name">${escapeHtml(m[2])}</span><span class="c-number">${escapeHtml(m[1])}</span></span></button>`;
   }
   function buildAccountCombo() { filterAccounts(""); }
   // The accounts used lately come first, so the usual one is a single tap.
@@ -174,8 +190,7 @@
     }
     const name = acctName(code);
     $("accountField").classList.add("filled");
-    label.innerHTML = `<span class="dot" style="background:${seriesColor(name)}"></span>` +
-      `<span class="c-code">${escapeHtml(code)}</span><span class="c-name">${escapeHtml(name.replace(/^\d{3}-\d+ /, ""))}</span>`;
+    label.innerHTML = codeHtml(code) + `<span class="c-name">${escapeHtml(name.replace(/^\d{3}-\d+ /, ""))}</span>`;
     clearError("accountField");
   }
   // The picker covers what the keyboard leaves free, so nothing behind it has to scroll.
@@ -189,12 +204,17 @@
     $("accountTrigger").setAttribute("aria-expanded", "true");
     $("accountFilter").value = "";
     filterAccounts("");
-    $("accountFilter").focus({ preventScroll: true });
+    setKeys("numeric");
+    $("accountPanel").focus({ preventScroll: true });      // not the search box: the keyboard stays away until it is tapped
     fitPicker();
   }
   function closeCombo() {
     $("accountPanel").classList.add("hidden");
     $("accountTrigger").setAttribute("aria-expanded", "false");
+  }
+  function setKeys(mode) {
+    $("accountFilter").inputMode = mode;
+    $("accountKeys").textContent = mode === "numeric" ? "ABC" : "123";
   }
   function pickAccount(code) { setAccount(code); closeCombo(); goTo(method ? "submitBtn" : "method"); }
   function wireAccountCombo() {
@@ -205,10 +225,18 @@
       const row = e.target.closest(".combo-opt");
       if (row) pickAccount(row.dataset.code);
     });
+    $("accountKeys").addEventListener("click", () => {
+      const box = $("accountFilter");
+      setKeys(box.inputMode === "numeric" ? "text" : "numeric");
+      box.blur(); box.focus({ preventScroll: true });       // phones only change keyboards on a new focus
+    });
+    $("accountPanel").addEventListener("keydown", (e) => {   // with a real keyboard, just start typing
+      if (e.key === "Escape") { closeCombo(); goTo("accountTrigger"); }
+      else if (e.target === $("accountPanel") && /^[\w]$/.test(e.key)) $("accountFilter").focus({ preventScroll: true });
+    });
     $("accountFilter").addEventListener("input", (e) => filterAccounts(e.target.value));
     $("accountFilter").addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { closeCombo(); goTo("accountTrigger"); }
-      else if (e.key === "Enter") {
+      if (e.key === "Enter") {
         e.preventDefault();
         if (!e.target.value.trim()) { closeCombo(); goTo("method"); return; }
         const first = $("accountList").querySelector(".combo-opt");
@@ -306,24 +334,20 @@
     localStorage.setItem("workingfund_presets_version", PRESETS_VERSION);
   }
 
+  // On the form: the preset used last, and a button for all of them.
+  const LAST_PRESET = "workingfund_last_preset";
   function renderPresets() {
+    const presets = loadPresets(), last = presets.find((p) => p.id === localStorage.getItem(LAST_PRESET)) || presets[0];
     const row = $("presetsRow");
-    const presets = loadPresets();
-    row.innerHTML = "";
-    presets.slice(0, 6).forEach((p, i) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "preset" + (i > 2 ? " extra" : "");
-      b.innerHTML = `<span>${escapeHtml(p.label)}</span>`;
-      b.addEventListener("click", () => applyPreset(p));
-      row.appendChild(b);
-    });
-    const add = document.createElement("button");
-    add.type = "button";
-    add.className = "preset more";
-    add.textContent = presets.length > 3 ? "More" : "Edit";
-    add.addEventListener("click", openPresetModal);
-    row.appendChild(add);
+    row.innerHTML = (last ? `<button type="button" class="preset" id="lastPreset"><span>${escapeHtml(last.label)}</span></button>` : "") +
+      `<button type="button" class="preset" id="allPresets">All presets</button>`;
+    if (last) $("lastPreset").addEventListener("click", () => applyPreset(last));
+    $("allPresets").addEventListener("click", openPresetScreen);
+  }
+  function openPresetScreen() {
+    renderPresetManageList();
+    $("presetScreen").classList.remove("hidden");
+    $("presetScreen").focus({ preventScroll: true });
   }
   function presetSummary(p) {
     const parts = [];
@@ -334,6 +358,8 @@
     return parts.join(" · ");
   }
   function applyPreset(p) {
+    try { localStorage.setItem(LAST_PRESET, p.id); } catch (_) {}
+    renderPresets();
     // Presets are shared across missions, so the code may need translating and
     // may not exist here at all.
     let missingAccount = false;
@@ -360,19 +386,24 @@
     const presets = loadPresets();
     if (!presets.length) { wrap.innerHTML = `<div class="hint">No presets yet.</div>`; return; }
     wrap.innerHTML = presets.map((p) =>
-      `<div class="preset-manage-row">` +
-      `<button type="button" class="pm-text pm-use" data-use="${escapeHtml(p.id)}">${escapeHtml(p.label)}` +
+      `<div class="preset-item">` +
+      `<button type="button" class="pm-use" data-use="${escapeHtml(p.id)}">${escapeHtml(p.label)}` +
       `<span class="pm-sub">${escapeHtml(presetSummary(p))}</span></button>` +
-      `<button type="button" class="btn small danger" data-del="${escapeHtml(p.id)}">Delete</button></div>`
+      `<button type="button" class="pm-del" data-del="${escapeHtml(p.id)}">Delete</button></div>`
     ).join("");
     wrap.querySelectorAll("[data-use]").forEach((b) =>
       b.addEventListener("click", () => {
         const p = loadPresets().find((x) => x.id === b.dataset.use);
-        $("presetModal").classList.add("hidden"); $("tab-new").click();
+        $("presetScreen").classList.add("hidden"); $("tab-new").click();
         if (p) applyPreset(p);
       }));
     wrap.querySelectorAll("[data-del]").forEach((b) =>
       b.addEventListener("click", () => {
+        if (!b.classList.contains("sure")) {          // the first tap asks, the second deletes
+          b.classList.add("sure"); b.textContent = "Sure?";
+          setTimeout(() => { b.classList.remove("sure"); b.textContent = "Delete"; }, 3000);
+          return;
+        }
         savePresets(loadPresets().filter((x) => x.id !== b.dataset.del));
         renderPresetManageList(); renderPresets();
       }));
@@ -386,7 +417,6 @@
     const a = amountValue();
     $("pAmount").value = a ? String(Math.abs(a)) : "";
     $("pMethod").value = method || "";
-    renderPresetManageList();
     $("presetModal").classList.remove("hidden");
   }
   function wirePresets() {
@@ -399,7 +429,9 @@
       }
     } catch (_) {}
     renderPresets();
-    $("openPresets").addEventListener("click", openPresetModal);
+    $("openPresets").addEventListener("click", openPresetScreen);
+    $("closePresets").addEventListener("click", () => $("presetScreen").classList.add("hidden"));
+    $("addPreset").addEventListener("click", openPresetModal);
     $("cancelPreset").addEventListener("click", () => $("presetModal").classList.add("hidden"));
     $("savePreset").addEventListener("click", () => {
       const label = $("pName").value.trim();
@@ -414,9 +446,9 @@
         amount: isNaN(amt) ? 0 : amt,
         method: $("pMethod").value || ""
       };
-      const arr = loadPresets(); arr.unshift(preset); savePresets(arr);      // first, so it gets a button
+      const arr = loadPresets(); arr.unshift(preset); savePresets(arr);
       renderPresets(); renderPresetManageList();
-      $("pName").value = "";
+      $("presetModal").classList.add("hidden");
       toast("Preset saved", "ok");
     });
   }
@@ -604,7 +636,7 @@
   function renderZoneFundPreview() {
     $("addZoneFund").classList.toggle("filled", !!zoneFund);
     $("zoneLabel").textContent = !zoneFund ? "Zone fund" : zoneAttachState === "ready" ? "Sheet attached"
-      : zoneAttachState === "loading" ? "Attaching sheet" : "Sheet added in review";
+      : zoneAttachState === "loading" ? "Attaching sheet" : "Sheet in review";
     $("zoneValue").textContent = zoneFund ? `${zoneFund.zone}, ${zoneFund.type === "sante" ? "Health" : "Transport"}` : "Add";
   }
 
@@ -681,17 +713,32 @@
     });
   }
   function renderSignaturePreview() {
-    const wrap = $("sigPreview");
-    $("collectSigBtn").classList.toggle("filled", !!signature);
     $("sigLabel").textContent = signature && signatureIsDefault ? "Saved signature" : "Signature";
-    wrap.textContent = signature ? "" : "Sign";
-    if (!signature) return;
+    showSignature($("collectSigBtn"), $("sigPreview"), signature, "Sign");
+    showSignature($("secondSigBtn"), $("secondSigPreview"), secondSignature, "Add");
+    $("secondSigBtn").classList.toggle("hidden", !signature && !secondSignature);
+  }
+  function showSignature(button, wrap, sig, empty) {
+    button.classList.toggle("filled", !!sig);
+    wrap.textContent = sig ? "" : empty;
+    if (!sig) return;
     const c = document.createElement("canvas"); c.width = 240; c.height = 56;
-    // cropped to the strokes, or it would be a speck at this size
-    const xs = signature.s.flatMap((f) => f.filter((_, i) => i % 2 === 0)), ys = signature.s.flatMap((f) => f.filter((_, i) => i % 2));
-    const x0 = Math.min(...xs), y0 = Math.min(...ys);
-    drawSignature(c, { w: Math.max(...xs) - x0 + 1, h: Math.max(...ys) - y0 + 1, s: signature.s.map((f) => f.map((v, i) => v - (i % 2 ? y0 : x0))) }, 6);
+    drawSignature(c, placeSignature(sig, 0, 240, 56), 0);
     wrap.appendChild(c);
+  }
+  // The strokes alone, without the empty space around them, centred in a box of w by h that starts at x.
+  function placeSignature(sig, x, w, h) {
+    const xs = [], ys = [];
+    sig.s.forEach((f) => f.forEach((v, i) => (i % 2 ? ys : xs).push(v)));
+    const min = (a) => a.reduce((m, v) => Math.min(m, v), Infinity), max = (a) => a.reduce((m, v) => Math.max(m, v), -Infinity);
+    const x0 = min(xs), y0 = min(ys), sw = Math.max(max(xs) - x0, 1), sh = Math.max(max(ys) - y0, 1);
+    const k = Math.min((w * 0.88) / sw, (h * 0.88) / sh), ox = x + (w - sw * k) / 2, oy = (h - sh * k) / 2;
+    return { w, h, s: sig.s.map((f) => f.map((v, i) => Math.round(i % 2 ? oy + (v - y0) * k : ox + (v - x0) * k))) };
+  }
+  // Two signatures travel as one drawing, each in its own half of the box on the printed record (about 5 to 1).
+  function joinSignatures(a, b) {
+    if (!a || !b) return a || b;
+    return { w: 500, h: 100, s: placeSignature(a, 0, 250, 100).s.concat(placeSignature(b, 250, 250, 100).s) };
   }
   function wireSignature() {
     const modal = $("sigModal");
@@ -739,6 +786,8 @@
 
     $("collectSigBtn").addEventListener("click", () =>
       openSignaturePad(signature, (sig) => { signature = sig; signatureIsDefault = false; renderSignaturePreview(); }));
+    $("secondSigBtn").addEventListener("click", () =>
+      openSignaturePad(secondSignature, (sig) => { secondSignature = sig; renderSignaturePreview(); }));
     $("sigClear").addEventListener("click", () => { strokes = []; redraw(); });
     $("sigCancel").addEventListener("click", () => modal.classList.add("hidden"));
     $("sigSave").addEventListener("click", () => {
@@ -807,9 +856,8 @@
     list.innerHTML = items.map((r) => {
       const neg = r.amount < 0;
       const amt = (neg ? "-" : "") + groupDigits(Math.abs(r.amount));
-      const color = seriesColor(acctName(r.accountCode));
       return `<div class="recent-row">` +
-        `<span class="dot" style="background:${color}"></span><span class="r-code">${escapeHtml(r.accountCode || "--")}</span>` +
+        codeHtml(r.accountCode) +
         `<span class="r-main"><span class="r-who">${escapeHtml(r.beneficiary || "")}</span>` +
         `<span class="r-meta">${fmtRecentDate(r.at)} · ${escapeHtml(METHOD_LABELS[r.method] || r.method || "")}</span></span>` +
         `<span class="r-amt ${neg ? "neg" : ""}">${amt}</span></div>`;
@@ -928,20 +976,17 @@
     if (acc != null && acc > GOOD_ACCURACY_M) setGeoStatus("Locating…" + txt);
     else setGeoStatus("Location ready" + txt, "ok");
   }
-  function onGeoErr(err) {
-    const msg = err && err.code === 1
-      ? "Location off, saving without it"
-      : "Location unavailable, saving without it";
-    setGeoStatus(msg, "warn");
+  function onGeoErr() {
+    setGeoStatus("Location Unavailable", "warn");
   }
   function startGeolocation() {
-    if (!("geolocation" in navigator)) { setGeoStatus("This phone can't share its location", "warn"); return; }
+    if (!("geolocation" in navigator)) { setGeoStatus("Location Unavailable", "warn"); return; }
     setGeoStatus("Getting location…");
     try {
       geoWatchId = navigator.geolocation.watchPosition(onGeoOk, onGeoErr, {
         enableHighAccuracy: true, maximumAge: 0, timeout: 27000
       });
-    } catch (_) { setGeoStatus("Location unavailable, saving without it", "warn"); }
+    } catch (_) { setGeoStatus("Location Unavailable", "warn"); }
   }
 
   function loadOutbox(m) { try { return JSON.parse(localStorage.getItem(outboxKey(m)) || "[]"); } catch (_) { return []; } }
@@ -1043,7 +1088,7 @@
     $("txForm").reset();
     setAccount("");
     amountSign = 1; amountDigits = ""; method = "";
-    receiptImage = ""; secondImage = ""; clearZoneFund(); signature = null; signatureIsDefault = false;
+    receiptImage = ""; secondImage = ""; clearZoneFund(); signature = null; signatureIsDefault = false; secondSignature = null;
     ["beneficiaryField", "amountField", "accountField", "methodField"].forEach(clearError);
     renderAmount();
     document.querySelectorAll("#methodRow .seg").forEach((x) => x.setAttribute("aria-pressed", "false"));
@@ -1075,7 +1120,7 @@
         description: $("description").value.trim(), amount: amountValue(),
         currency: CURRENCY, method, receiptImage,
         secondReceiptImage: SECOND_RECEIPT[method] ? secondImage : "",
-        signature, location: lastPosition, zoneFund: zoneFund || null, zoneFundPdf: zoneFundPdf || "",
+        signature: joinSignatures(signature, secondSignature), location: lastPosition, zoneFund: zoneFund || null, zoneFundPdf: zoneFundPdf || "",
         clientCreatedAt: new Date().toISOString(), logged: false
       };
       // Trying the very same form again keeps its id, in case the first try did arrive.

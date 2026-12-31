@@ -268,7 +268,7 @@ def friendly_aws_error(e: BaseException) -> str:
         return ("The AWS session is missing or has expired.\n"
                 "Open a terminal and run  aws login  (or  aws sso login ), then try again.\n\n" + msg)
     if "accessdenied" in low or "not authorized" in low:
-        return f"AWS refused access ({name}). Check that you are signed in to the right account.\n\n{msg}"
+        return f"AWS refused access ({name}). Check that the right account is signed in.\n\n{msg}"
     if "endpointconnectionerror" in name.lower() or "could not connect" in low:
         return f"Cannot reach AWS. Check the internet connection.\n\n{msg}"
     return msg
@@ -991,7 +991,7 @@ def get_drive_credentials(ctx: TaskContext, cfg):
     if not creds:
         if not secrets.exists():
             raise FileNotFoundError(f"Google credentials not found: {secrets}")
-        ctx.log("Opening the Google sign-in in your browser...")
+        ctx.log("Opening the Google sign-in in the browser...")
         creds = InstalledAppFlow.from_client_secrets_file(str(secrets), DRIVE_SCOPES).run_local_server(port=0)
         token_path.parent.mkdir(parents=True, exist_ok=True)
         with open(token_path, "wb") as f:
