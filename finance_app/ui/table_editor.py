@@ -29,6 +29,8 @@ def display_value(col: Column, v: Any) -> Any:
         return ""
     if col.type == "bool":
         return "yes" if v else "no"
+    if col.type == "float" and isinstance(v, (int, float)):
+        return f"{v:,.2f}"
     if col.type == "date" and isinstance(v, str) and len(v) == 10:
         try:
             return dt.date.fromisoformat(v).strftime("%d/%m/%Y")

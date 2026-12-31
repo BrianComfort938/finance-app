@@ -21,7 +21,10 @@ def _crash(text: str) -> None:
 
 if __name__ == "__main__":
     try:
-        from finance_app.ui.app import main
+        if "--update" in sys.argv:
+            from finance_app.core.updates import run_window as main
+        else:
+            from finance_app.ui.app import main
         main()
     except Exception:  # noqa: BLE001
         _crash(traceback.format_exc())

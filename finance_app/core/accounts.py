@@ -86,8 +86,8 @@ SEED: list[tuple[str, str, str, str, str, str]] = [
 ]
 
 NOTES: list[str] = [
-    "Accounts are now yours to edit: Settings -> Accounts (GLBU, Dept ID, account, name). "
-    "They started from the South mission chart in the working-fund project.",
+    "Edit accounts in Settings > Accounts (GLBU, Dept ID, account, name). "
+    "The starting list is from the South mission chart in the working-fund project.",
 ]
 
 

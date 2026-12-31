@@ -63,8 +63,12 @@ class Tab(BaseTab):
         act.pack(fill="x", pady=(10, 0))
         self.do_print = tk.BooleanVar(value=True)
         self.do_save = tk.BooleanVar(value=True)
-        ttk.Checkbutton(act, text="Print", variable=self.do_print).pack(side="left")
+        ttk.Checkbutton(act, text="Print", variable=self.do_print, command=lambda: self._paper_changed("print")).pack(
+            side="left")
         ttk.Checkbutton(act, text="Save", variable=self.do_save).pack(side="left", padx=14)
+        self.no_receipt = tk.BooleanVar(value=False)
+        ttk.Checkbutton(act, text="No receipt", variable=self.no_receipt,
+                        command=lambda: self._paper_changed("none")).pack(side="left")
         self.submit_btn = ttk.Button(act, text="Submit", style="Accent.TButton", command=self.submit)
         self.submit_btn.pack(side="left", padx=(10, 0))
         ttk.Button(act, text="Clear", command=self.reset).pack(side="left", padx=8)
@@ -88,6 +92,14 @@ class Tab(BaseTab):
             if len(names) == 1:
                 self.wave.set(names[0])
 
+    def _paper_changed(self, ticked: str) -> None:
+        """Print and No receipt exclude each other."""
+        if ticked == "none" and self.no_receipt.get():
+            self.do_print.set(False)
+        elif ticked == "none" or self.do_print.get():
+            self.no_receipt.set(False)
+            self.do_print.set(True)
+
     def apply_preset(self, beneficiary: str, code: str, description: str) -> None:
         if beneficiary:
             self.kind.set("Other")
@@ -105,6 +117,9 @@ class Tab(BaseTab):
         self.lines.desc.set("")
         self.lines.amount.set("")
         self.do_save.set(True)
+        if self.no_receipt.get():
+            self.no_receipt.set(False)
+            self.do_print.set(True)
         self.date.today()
         self.status.show("")
         self.name_entry.focus_set()
@@ -139,7 +154,7 @@ class Tab(BaseTab):
                 f"Date is {req.date:%d/%m/%Y}. Continue?", "Date"):
             return
         self.run(wf.submit_request, self.cfg, self.store, req, self.do_print.get(), self.do_save.get(),
-                 name="Request", buttons=[self.submit_btn], on_success=self._done)
+                 no_receipt=self.no_receipt.get(), name="Request", buttons=[self.submit_btn], on_success=self._done)
 
     def _done(self, res: dict) -> None:
         total = res.get("period_total")

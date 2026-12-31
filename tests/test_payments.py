@@ -163,6 +163,7 @@ def test_journal_text(one):
 
 def test_check_record():
     p = pay.Payment("B" * 60, [pay.Line("D" * 60, 100, "04"), pay.Line("E", 50, "52")], "05/03/2026", "REQ")
+    p.date = "05/03/2026"
     rec = pay.check_record(p, "77", pay.APARTMENT)
     assert rec["check_number"] == "77" and rec["vendor"] == "B" * 60 and rec["amount"] == 150
     assert rec["date"] == "2026-03-05" and rec["payment_type"] == "apartment" and rec["status"] == "drafted"

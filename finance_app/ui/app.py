@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from .. import APP_DIR, APP_NAME, APP_VERSION, DATA_DIR, LOG_DIR, OUTPUT_DIR
-from ..core import accounts
+from ..core import accounts, updates
 from ..core.browser import PlaywrightService
 from ..core.config import Config
 from ..core.runner import TaskRunner
@@ -23,6 +23,7 @@ from ..store.seed import seed_if_empty
 from . import theme
 from .base import BaseTab
 from .bridge import TkBridge
+from .dialogs import ask_update
 from .widgets import AutoScrollFrame
 
 # (group, title, module) - every module exposes ``class Tab(BaseTab)``
@@ -36,6 +37,7 @@ TABS: list[tuple[str, str, str]] = [
     ("Working fund", "Balances", "wf_cash"),
     ("Working fund", "Close", "wf_balance"),
     ("Working fund", "Transactions", "wf_search"),
+    ("Working fund", "USD", "usd"),
     ("Utilities", "Bills", "utilities"),
     ("Utilities", "Prepaid", "prepaid"),
     ("Missionaries", "Roster", "transfer"),
@@ -138,6 +140,7 @@ class FinanceApp(tk.Tk):
             self._append_log(self.store_error, "error")
         if self.numbered:
             self._append_log(f"Numbered {self.numbered} transaction(s) recorded before numbers existed.", "ok")
+        self.update_requested = False          # main() starts the updater once the window has closed
         if background:
             self.after(4000, self._background_start)
 
@@ -161,6 +164,44 @@ class FinanceApp(tk.Tk):
             self._retry_sync(quiet=True)
         threading.Thread(target=work, daemon=True, name="startup-maintenance").start()
         self.after(5 * 60 * 1000, self._periodic_sync)
+        self._periodic_update_check()
+
+    # ------------------------------------------------------------------ updates
+    def _periodic_update_check(self) -> None:
+        if updates.due():                       # once a day, however often the app is opened
+            self.check_updates(quiet=True)
+        self.after(60 * 60 * 1000, self._periodic_update_check)      # for an app left open overnight
+
+    def check_updates(self, quiet: bool = False) -> None:
+        def work():
+            try:
+                version = updates.check(sign_in=not quiet)
+            except updates.UpdateError as e:
+                if quiet:
+                    self.bridge.log(str(e), "debug")
+                else:
+                    self.bridge.post(self.after, 0, lambda msg=str(e): messagebox.showwarning("Update", msg, parent=self))
+                return
+            if version:
+                self.bridge.post(self.after, 0, self._offer_update, quiet)
+                return
+            updates.done_today()
+            if not quiet:
+                self.bridge.post(self.after, 0, lambda: messagebox.showinfo(
+                    "Update", "This is the latest version.", parent=self))
+        threading.Thread(target=work, daemon=True, name="update-check").start()
+
+    def _offer_update(self, quiet: bool = False) -> None:
+        if quiet and not updates.due():
+            return                              # already answered today
+        if quiet and (self.runner.running_names or self.grab_current()):
+            self.after(5 * 60 * 1000, self._offer_update, True)     # not in the middle of a task
+            return
+        updates.done_today()
+        if ask_update(self):
+            self.update_requested = True
+            if not self._on_close():
+                self.update_requested = False
 
     def _periodic_sync(self) -> None:
         threading.Thread(target=self._retry_sync, kwargs={"quiet": True}, daemon=True).start()
@@ -293,6 +334,7 @@ class FinanceApp(tk.Tk):
         m.add_command(label="Guide", command=lambda: os.startfile(str(APP_DIR / "README.md")))
         m.add_command(label="Setup", command=lambda: self.show_tab("home"))
         m.add_command(label="Shortcuts", command=self._shortcuts)
+        m.add_command(label="Update", command=self.check_updates)
         m.add_separator()
         m.add_command(label="About", command=lambda: messagebox.showinfo(
             "About", f"{APP_NAME} {APP_VERSION}\n{DATA_DIR}", parent=self))
@@ -663,10 +705,11 @@ class FinanceApp(tk.Tk):
         logging.getLogger("finance_app").error(text)
         self._append_log(text, "error")
 
-    def _on_close(self) -> None:
+    def _on_close(self) -> bool:
+        """True once the window has closed; False if the person chose to stay."""
         if self.runner.running_names:
             if not messagebox.askyesno("Quit", "Tasks are running. Quit?", parent=self):
-                return
+                return False
         self.runner.cancel_all()
         try:
             self.playwright.stop()
@@ -683,8 +726,11 @@ class FinanceApp(tk.Tk):
         except Exception:  # noqa: BLE001
             pass
         self.destroy()
+        return True
 
 
 def main() -> None:
     app = FinanceApp()
     app.mainloop()
+    if app.update_requested:
+        updates.start("--update")

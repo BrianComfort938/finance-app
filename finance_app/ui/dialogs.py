@@ -85,6 +85,24 @@ def pause(parent, message: str, title: str = "Action", ok_text: str = "Continue"
     return bool(d.show(b))
 
 
+def ask_update(parent) -> bool:
+    """True for "Update now"; False for "Later" or a closed window."""
+    d = _Modal(parent, "Update", width=360)
+    ttk.Label(d.body, text="A new version is ready.\nUpdating closes the app and opens it again.",
+              justify="left").grid(row=0, column=0, sticky="w", pady=(0, 14))
+
+    def now():
+        d.result = True
+        d.destroy()
+
+    row = ttk.Frame(d.body)
+    row.grid(row=1, column=0, sticky="e")
+    later = ttk.Button(row, text="Later", command=d._cancel)
+    later.pack(side="right", padx=(8, 0))
+    ttk.Button(row, text="Update now", style="Accent.TButton", command=now).pack(side="right")
+    return bool(d.show(focus=later))        # a stray key never starts an update
+
+
 def choose(parent, prompt: str, options: Sequence[str], title: str = "Choose"):
     d = _Modal(parent, title)
     ttk.Label(d.body, text=prompt, wraplength=420, justify="left").grid(row=0, column=0, sticky="w")

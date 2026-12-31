@@ -150,7 +150,8 @@ def date_range_text(rows: Iterable[dict]) -> str:
 
 
 def fill_close(cfg, period: Any, totals: dict[str, int], cash_counts: dict, wave: Any, orange: Any,
-               date_range: str = "", template: Path | None = None, out_dir: Path | None = None) -> dict:
+               date_range: str = "", template: Path | None = None, out_dir: Path | None = None,
+               method: str = "") -> dict:
     """Fill the working-fund closure PRF: account lines (Payment Request), cash count, mission + dates.
 
     Rows already in the template are matched on (dept, account); other accounts use spare rows.
@@ -220,6 +221,8 @@ def fill_close(cfg, period: Any, totals: dict[str, int], cash_counts: dict, wave
         written.append({"code": code, "name": acc.name, "row": row, "total": int(total)})
 
     counted_cash = 0
+    if method:
+        pr["B13"] = method                       # the Payment Method box: Check or EFT
     for r, value, _kind in CASH_ROWS:
         qty = max(0, _int((cash_counts or {}).get(denom_key(r))))
         cc.cell(r, COL_B).value = qty
@@ -252,14 +255,14 @@ def fill_close(cfg, period: Any, totals: dict[str, int], cash_counts: dict, wave
             "orange": orange_total, "counted_total": counted_cash + wave_total + orange_total}
 
 
-def make_closure(ctx: TaskContext, cfg, store, period: Any, open_file: bool = True) -> dict:
+def make_closure(ctx: TaskContext, cfg, store, period: Any, open_file: bool = True, method: str = "") -> dict:
     rows = wf.period_transactions(store, period)
     totals = {a["code"]: a["total"] for a in wf.account_totals(rows) if a["code"]}
     count = latest_cash_count(store, period)
     if count is None:
-        ctx.warn("No cash count saved for this period - the Cash Count sheet is left at zero.")
+        ctx.warn("No cash count saved for this period, so the Cash Count sheet is left at zero.")
     res = fill_close(cfg, period, totals, (count or {}).get("counts") or {}, (count or {}).get("wave") or {},
-                     (count or {}).get("orange") or 0, date_range_text(rows))
+                     (count or {}).get("orange") or 0, date_range_text(rows), method=method)
     for u in res["unmapped"]:
         ctx.warn(f"Not on the form (no free row / unknown account): {u['code']} {u['name']} {u['total']:,}")
     ctx.ok(f"Closure PRF written: {res['path'].name} ({len(res['written'])} account line(s), "

@@ -47,9 +47,11 @@ class Tab(BaseTab):
         self.beneficiary_box = ttk.Combobox(details, textvariable=self.beneficiary, width=44,
                                             postcommand=self._refresh_vendors)
         self.beneficiary_box.grid(row=0, column=1, sticky="ew", pady=3)
-        self.invoice_date = DateEntry(details)
-        form_row(details, 1, "Date", self.invoice_date, sticky="w")
-        form_row(details, 2, "Requester", entry(details, self.requester, width=44))
+        self.date = DateEntry(details)
+        form_row(details, 1, "Date", self.date, sticky="w")
+        self.invoice_date = DateEntry(details, optional=True)
+        form_row(details, 2, "Invoice date", self.invoice_date, sticky="w")
+        form_row(details, 3, "Requester", entry(details, self.requester, width=44))
 
         # lines (check / e-transfer)
         self.lines_box = section(form, "Lines")
@@ -87,11 +89,16 @@ class Tab(BaseTab):
         self.s_db = tk.BooleanVar(value=True)
         self.s_imos = tk.BooleanVar(value=False)
         self.cb_prf = ttk.Checkbutton(self.steps_box, text="Print PRF", variable=self.s_prf)
+        method = ttk.Frame(self.steps_box)
+        ttk.Label(method, text="Payment method").pack(side="left", padx=(20, 8))
+        self.prf_method = tk.StringVar(value=pay.CHECK)
+        for value, label in pay.PRF_METHODS.items():
+            ttk.Radiobutton(method, text=label, value=value, variable=self.prf_method).pack(side="left", padx=(0, 12))
         self.cb_check = ttk.Checkbutton(self.steps_box, text="Print check", variable=self.s_check)
         self.cb_db = ttk.Checkbutton(self.steps_box, text="Record check", variable=self.s_db)
         self.cb_imos = ttk.Checkbutton(self.steps_box, text="Fill journal", variable=self.s_imos)
-        for cb in (self.cb_prf, self.cb_check, self.cb_db, self.cb_imos):
-            cb.pack(anchor="w", pady=1)
+        for w in (self.cb_prf, method, self.cb_check, self.cb_db, self.cb_imos):
+            w.pack(anchor="w", pady=1)
 
         actions = ttk.Frame(form)
         actions.pack(fill="x", pady=(4, 12))
@@ -142,6 +149,7 @@ class Tab(BaseTab):
             self.lines_box.pack(fill="both", expand=True, pady=(0, 8), before=self.steps_box)
             self.lbl_beneficiary.configure(text="Beneficiary")
         etransfer = kind == pay.ETRANSFER
+        self.prf_method.set(pay.ETRANSFER if etransfer else pay.CHECK)      # can still be changed
         for var, cb in ((self.s_check, self.cb_check), (self.s_db, self.cb_db)):
             if etransfer:
                 var.set(False)
@@ -198,7 +206,7 @@ class Tab(BaseTab):
                           log_db=self.s_db.get() and kind != pay.ETRANSFER,
                           imos=self.s_imos.get())
         try:
-            invoice = self.invoice_date.get_text()
+            date, invoice = self.date.get_text(), self.invoice_date.get_text()
         except ValueError as e:
             raise ValueError(str(e)) from None
         requester = self.requester.get().strip().upper()
@@ -208,6 +216,9 @@ class Tab(BaseTab):
             payments = [pay.Payment(self.beneficiary.get().strip().upper(),
                                     [pay.Line(i["description"], i["amount"], i["account"]) for i in self.lines.items()],
                                     invoice, requester)]
+        for p in payments:
+            p.method = self.prf_method.get()
+            p.date = date
         return pay.PaymentRequest(kind, payments, steps)
 
     # ------------------------------------------------------------------ summary box
@@ -269,7 +280,8 @@ class Tab(BaseTab):
         self.lines.clear()
         for v in (self.apt_name, self.apt_rent, self.apt_months_rent, self.apt_months_deposit, self.apt_agency):
             v.set("")
-        self.invoice_date.today()
+        self.date.today()
+        self.invoice_date.var.set("")
         if not keep_summary:
             self._show([])
         self._apt_changed()

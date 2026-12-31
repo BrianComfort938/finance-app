@@ -75,7 +75,8 @@ def C(name: str, type: str = "text", label: str = "", **kw: Any) -> Column:  # n
 
 METHODS = ("cash", "wave", "orange", "check", "transfer", "other")
 CHECK_STATUS = ("drafted", "receipted", "journaled", "void")
-RECEIPT_STATUS = ("waiting", "complete")   # waiting = receipt still to come / record not printed yet
+RECEIPT_STATUS = ("waiting", "complete", "none")   # waiting = receipt still to come / record not printed yet;
+#                                                    none = too small to need a receipt or a printed record
 
 _TABLES: Sequence[Table] = (
     # ------------------------------------------------------------------ settings tables
@@ -191,6 +192,17 @@ _TABLES: Sequence[Table] = (
         C("difference", "money", "Difference", width=110),
         C("notes", "text", "Notes", width=200),
     ), order_by="date", descending=True),
+
+    # ------------------------------------------------------------------ office dollars
+    Table("usd_transactions", "USD", "Working fund", (
+        C("number", "int", "No.", width=50, readonly=True, auto=True),
+        C("date", "date", "Date", required=True, width=95),
+        C("direction", "choice", "Type", required=True, choices=("in", "out"), width=60),
+        C("person", "text", "Person", required=True, width=200),
+        C("amount", "float", "Amount", required=True, width=100),
+        C("description", "text", "Description", width=280),
+        C("notes", "text", "Notes", width=200),
+    ), financial=True, order_by="date", descending=True),
 
     # ------------------------------------------------------------------ payments
     Table("checks", "Checks", "Payments", (

@@ -44,6 +44,8 @@ BATCH_DIR = DATA_DIR / "printed-batches"
 CSV_FIELDS = ["recorded_at", "mission", "fund_period", "beneficiary", "account_code", "account_name",
               "description", "amount", "currency", "method", "signed", "transaction_id", "record_id", "number"]
 
+MISSIONS = {"east": "East", "south": "South", "north": "North"}      # the missions of the phone portal
+
 SHORTCUTS = {
     "z": "Zone fund refill",
     "s": "Failed sacred fund withdrawal",
@@ -89,6 +91,7 @@ class PendingTx:
     location: dict | None = None
     zone_fund: dict | None = None
     zone_pdf: bytes = b""
+    moved_from: str = ""             # portal: the mission that sent it here
     raw: dict = field(default_factory=dict, repr=False)
 
     @property
@@ -158,6 +161,7 @@ def from_mongo(doc: dict) -> PendingTx:
         signature=doc.get("signature") if isinstance(doc.get("signature"), dict) else None,
         location=doc.get("location") if isinstance(doc.get("location"), dict) else None,
         zone_fund=zf, zone_pdf=_bytes(doc.get("zoneFundPdf")),
+        moved_from=str(doc.get("movedFrom") or ""),
     )
 
 
@@ -215,6 +219,27 @@ class MongoSource:
         self.collection.update_one({"_id": self._key(tx.id)}, {"$set": {"logged": False},
                                                                "$unset": {"loggedAt": "", "status": "", "loggedBy": ""}})
 
+    def move(self, tx: PendingTx, mission: str, user: str = "") -> None:
+        """Hand a waiting transaction to another mission: it leaves this queue and shows up in theirs."""
+        if mission not in MISSIONS or mission == self.mission:
+            raise ValueError("Choose another mission.")
+        res = self.collection.update_one(
+            {"_id": self._key(tx.id), "mission": self.mission, "logged": {"$ne": True}},
+            {"$set": {"mission": mission, "movedFrom": self.mission, "movedBy": user,
+                      "movedAt": dt.datetime.now(dt.timezone.utc)}})
+        if not res.matched_count:
+            raise RuntimeError("It is no longer waiting here. Refresh the list.")
+
+    def move_back(self, tx: PendingTx) -> None:
+        """Undo ``move``, unless the other mission has already approved, rejected or moved it."""
+        before = ({"$set": {"mission": self.mission, "movedFrom": tx.moved_from}} if tx.moved_from else
+                  {"$set": {"mission": self.mission}, "$unset": {"movedFrom": "", "movedBy": "", "movedAt": ""}})
+        res = self.collection.update_one(
+            {"_id": self._key(tx.id), "movedFrom": self.mission, "mission": {"$ne": self.mission},
+             "logged": {"$ne": True}}, before)
+        if not res.matched_count:
+            raise RuntimeError("The other mission has already handled it.")
+
     def count_logged_older_than(self, days: int) -> int:
         cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(days))
         return self.collection.count_documents({"mission": self.mission, "logged": True, "loggedAt": {"$lt": cutoff}})
@@ -245,7 +270,7 @@ def friendly_aws_error(e: BaseException) -> str:
     if "accessdenied" in low or "not authorized" in low:
         return f"AWS refused access ({name}). Check that you are signed in to the right account.\n\n{msg}"
     if "endpointconnectionerror" in name.lower() or "could not connect" in low:
-        return f"Cannot reach AWS - check the internet connection.\n\n{msg}"
+        return f"Cannot reach AWS. Check the internet connection.\n\n{msg}"
     return msg
 
 
@@ -840,8 +865,8 @@ def already_recorded(store, tx: PendingTx) -> dict | None:
 
 
 def approve(ctx: TaskContext, cfg, store, source, tx: PendingTx, fields: dict, *, print_record: bool = True,
-            exclude: Iterable[str] = (), user: str = "") -> dict:
-    """Record a pending transaction. Returns {'record', 'printed', 'batch', 'marked', 'zone_dropped'}."""
+            exclude: Iterable[str] = (), user: str = "", no_receipt: bool = False) -> dict:
+    """Record a pending transaction. ``no_receipt``: nothing is printed and no receipt is expected. Returns {'record', 'printed', 'batch', 'marked', 'zone_dropped'}."""
     clean = validate_fields(fields)
     period = wf.current_period(cfg)
     if not period:
@@ -849,22 +874,23 @@ def approve(ctx: TaskContext, cfg, store, source, tx: PendingTx, fields: dict, *
     if already_recorded(store, tx):
         raise ValueError(f"{tx.label} is already recorded.")
     exclude = set(exclude)
+    print_record = print_record and not no_receipt
     zone_pages: list[bytes] = []
-    if tx.zone_fund and "zone" not in exclude:
+    if tx.zone_fund and "zone" not in exclude and not no_receipt:
         zone_pages = pdf_to_pngs(zone_pdf_for(tx, store))
     files = save_attachments(tx)
     row = {**clean, "period": period, "source": tx.source, "cloud_id": tx.id,
            "recorded_at": tx.recorded_at or dt.datetime.now().replace(microsecond=0).isoformat(),
            "signed": bool(tx.signature), "location": tx.location, "receipts": files or None,
-           "zone_fund": tx.zone_fund, "receipt_status": "complete" if print_record else "waiting"}
+           "zone_fund": tx.zone_fund, "receipt_status": "none" if no_receipt else "complete" if print_record else "waiting"}
     record = store.insert("transactions", row)
     no = wf.number_text(record.get("number"))
     ctx.ok(f"Recorded{f' No. {no}' if no else ''} {clean['beneficiary']} - {fmt_amount(clean['amount'])} XOF "
            f"in period {period}.")
     result: dict[str, Any] = {"record": record, "printed": None, "batch": None, "marked": False,
-                              "zone_dropped": bool(tx.zone_fund) and "zone" not in exclude and not zone_pages}
+                              "zone_dropped": bool(tx.zone_fund) and not no_receipt and "zone" not in exclude and not zone_pages}
     if result["zone_dropped"]:
-        ctx.warn("The zone fund sheet could not be fetched/rendered, so it is not on the printout.")
+        ctx.warn("The zone fund sheet could not be loaded, so it is not on the printout.")
     if print_record:
         try:
             page = record_html(tx, clean, period=period, record_id=record["id"], exclude=exclude,
@@ -905,8 +931,8 @@ def approve(ctx: TaskContext, cfg, store, source, tx: PendingTx, fields: dict, *
         result["marked"] = True
         ctx.log(f"Marked as recorded in the {source.label}.")
     except Exception as e:  # noqa: BLE001
-        ctx.warn(f"Recorded here, but the {source.label} could not be updated ({e}). It may show again - "
-                 "the app will refuse to record it twice.")
+        ctx.warn(f"Recorded here, but the {source.label} could not be updated ({e}). It may show again, but "
+                 "the app will not record it twice.")
     return result
 
 
@@ -915,8 +941,20 @@ def reject(ctx: TaskContext, source, tx: PendingTx, user: str = "") -> None:
     ctx.log(f"Rejected {tx.label}.")
 
 
+def move(ctx: TaskContext, store, source, tx: PendingTx, mission: str, user: str = "") -> None:
+    """Send a transaction filed under the wrong mission to the right one's review queue."""
+    if already_recorded(store, tx):              # approved here, but the cloud was not told: moving would count it twice
+        raise ValueError(f"{tx.label} is already recorded here.")
+    source.move(tx, mission, user)
+    ctx.ok(f"Moved {tx.label} to {MISSIONS[mission]}.")
+
+
 def undo(ctx: TaskContext, store, source, tx: PendingTx, action: str, record_id: str | None = None) -> None:
-    """Reverse an approve (void the record, drop it from the backup CSV) or a reject, then put it back in the queue."""
+    """Reverse an approve (void the record, drop it from the backup CSV) or a reject, then put it back in the queue. A move is taken back."""
+    if action == "moved":
+        source.move_back(tx)
+        ctx.ok(f"{tx.label} is back in the queue.")
+        return
     if action == "approved" and record_id:
         store.delete("transactions", record_id)        # financial: voided, kept in the audit trail
         remove_backup(record_id)

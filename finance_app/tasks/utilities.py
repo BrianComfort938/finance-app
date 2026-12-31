@@ -288,7 +288,7 @@ def chunk_pairs(bills: Sequence[Bill]) -> list[list[Bill]]:
 
 def prf_cells(chunk: Sequence[Bill], kind: str, unit: str, dept: str, account: str,
               vendor: str | None = None, finance_secretary: str = "", president: str = "") -> dict[str, Any]:
-    cells: dict[str, Any] = {"I18": vendor or VENDORS[kind]}
+    cells: dict[str, Any] = {"B13": "Check", "I18": vendor or VENDORS[kind]}      # these are always paid by check
     if finance_secretary.strip():
         cells["B70"] = finance_secretary.strip().upper()
     if president.strip():

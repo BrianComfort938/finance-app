@@ -34,6 +34,7 @@ DB_TEXT_LIMIT = 45        # legacy truncated beneficiary / description to 45 cha
 ETRANSFER_DESC_LIMIT = imos.LINE_TEXT_LIMIT  # maxlength of an IMOS line description (journal and e-payment)
 
 CHECK, ETRANSFER, APARTMENT = "check", "etransfer", "apartment"
+PRF_METHODS = {CHECK: "Check", ETRANSFER: "EFT"}       # the Payment Method box of the PRF
 KIND_LABELS = {CHECK: "Check", ETRANSFER: "E-transfer", APARTMENT: "Apartment"}
 
 
@@ -49,8 +50,10 @@ class Line:
 class Payment:
     beneficiary: str
     lines: list[Line]
-    invoice_date: str = field(default_factory=today_dmy)   # dd/mm/yyyy
+    invoice_date: str = ""    # dd/mm/yyyy, the date on the vendor's invoice; "" leaves the box on the PRF empty
     requester: str = ""
+    method: str = CHECK       # check | etransfer: printed in the Payment Method box of the PRF
+    date: str = field(default_factory=today_dmy)   # dd/mm/yyyy, the day of the payment (check record)
 
     @property
     def total(self) -> int:
@@ -117,10 +120,16 @@ def validate_payment(p: Payment, *, kind: str, steps: Steps) -> tuple[list[str],
         if steps.imos and len(l.description) > ETRANSFER_DESC_LIMIT:
             warns.append(f"{who}, line {i}: description is over {ETRANSFER_DESC_LIMIT} characters "
                          f"(IMOS keeps the first {ETRANSFER_DESC_LIMIT}).")
-    try:
-        parse_dmy(p.invoice_date)
-    except ValueError as e:
-        errors.append(str(e))
+    for date in filter(None, (p.date, p.invoice_date)):
+        try:
+            parse_dmy(date)
+        except ValueError as e:
+            errors.append(str(e))
+    if not p.invoice_date:
+        if kind == ETRANSFER and steps.imos:
+            errors.append("Invoice date is required for the e-transfer form.")
+        elif steps.print_prf:
+            warns.append(f"{who}: the invoice date will be empty on the PRF.")
     if steps.print_prf and not p.requester.strip():
         errors.append("Requester is required.")
     if kind != ETRANSFER and steps.print_check and p.total > 0:
@@ -155,7 +164,7 @@ def request_summary(req: PaymentRequest) -> str:
     out = [f"Type: {KIND_LABELS.get(req.kind, req.kind)}"]
     for n, p in enumerate(req.payments, 1):
         prefix = f"Payment {n}: " if len(req.payments) > 1 else ""
-        out.append(f"\n{prefix}{p.beneficiary}   (invoice {p.invoice_date}, requester {p.requester or '-'})")
+        out.append(f"\n{prefix}{p.beneficiary}   ({p.date}, invoice {p.invoice_date or '-'}, requester {p.requester or '-'})")
         for l in p.lines:
             acct = accounts.get(l.account).label if accounts.is_valid(l.account) else "(no account)"
             out.append(f"   {l.description}  |  {fmt_amount(l.amount)} XOF  |  {acct}")
@@ -163,7 +172,7 @@ def request_summary(req: PaymentRequest) -> str:
     s = req.steps
     todo = []
     if s.print_prf:
-        todo.append("print PRF")
+        todo.append(f"print PRF ({PRF_METHODS[req.payments[0].method] if req.payments else '-'})")
     if s.print_check and req.kind != ETRANSFER:
         todo.append("print check")
     if s.log_db and req.kind != ETRANSFER:
@@ -178,10 +187,11 @@ def request_summary(req: PaymentRequest) -> str:
 def prf_cells(p: Payment, cfg) -> dict[str, Any]:
     """Cells of templates/payment/prf_template.xlsx (same mapping as the legacy script)."""
     try:
-        invoice = parse_dmy(p.invoice_date).strftime("%d/%m/%Y")    # always day first on paper
+        invoice = parse_dmy(p.invoice_date).strftime("%d/%m/%Y") if p.invoice_date else None    # always day first on paper
     except ValueError:
         invoice = p.invoice_date
-    cells: dict[str, Any] = {"I18": p.beneficiary, "F33": invoice, "B63": p.requester}
+    cells: dict[str, Any] = {"B13": PRF_METHODS[p.method], "I18": p.beneficiary, "F33": invoice,
+                             "B63": p.requester}
     officer = (cfg.get("mission.finance_secretary") or "").strip()
     if officer:
         cells["B70"] = officer.upper()
@@ -231,7 +241,7 @@ def check_record(p: Payment, check_number: str, kind: str = CHECK) -> dict[str, 
     """One ``checks`` row for a check (all its lines kept in ``lines``)."""
     first = p.lines[0] if p.lines else None
     try:
-        date = parse_dmy(p.invoice_date).isoformat()
+        date = parse_dmy(p.date).isoformat()
     except ValueError:
         date = dt.date.today().isoformat()
     return {
@@ -309,8 +319,8 @@ def _mm(cfg, key: str, label: str, signed: bool = False) -> float | None:
 
 def check_settings(cfg) -> dict:
     """Settings > Printing > Checks: printer, tray, check size, paper, position and flip."""
-    width = _mm(cfg, "printing.check_width", "Width") or 175.0
-    height = _mm(cfg, "printing.check_height", "Height") or 80.0
+    width = _mm(cfg, "printing.check_width", "Width") or 173.0
+    height = _mm(cfg, "printing.check_height", "Height") or 84.0
     return {"printer": check_printer(cfg), "tray": str(cfg.get("printing.check_tray") or "").strip(),
             "size": (max(width, height), min(width, height)),
             "paper": str(cfg.get("printing.check_paper") or "").strip(),

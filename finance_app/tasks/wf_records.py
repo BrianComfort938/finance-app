@@ -2,7 +2,8 @@
 and the receipt status.
 
 A transaction saved without printing (Review > Save, or a receipt that comes later) is "waiting". When its
-receipts are in, add them here and print it: it becomes "complete" with the time it was printed.
+receipts are in, add them here and print it: it becomes "complete" with the time it was printed. A tiny one
+(bank rounding, change that could not be given) is "none": nothing is expected and nothing is printed.
 """
 from __future__ import annotations
 
@@ -149,7 +150,7 @@ def print_records(ctx: TaskContext, cfg, store, rows: Iterable[dict]) -> list[di
 
 
 def set_receipt_status(store, rows: Iterable[dict], status: str) -> int:
-    if status not in ("waiting", "complete", ""):
+    if status not in ("waiting", "complete", "none", ""):
         raise ValueError("Unknown receipt status.")
     n = 0
     for r in rows:

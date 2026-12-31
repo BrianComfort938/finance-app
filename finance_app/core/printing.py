@@ -134,7 +134,7 @@ def shift(image, right_mm: float, down_mm: float, dpi: int):
     return page
 
 
-def print_on_paper(image, title: str, *, dpi: int, printer: str = "", size_mm: tuple[float, float] = (175, 80),
+def print_on_paper(image, title: str, *, dpi: int, printer: str = "", size_mm: tuple[float, float] = (173, 84),
                    paper: str = "", tray: str = "", flip: bool = False, output_file: str = "") -> dict:
     """Print a picture at its real size (``dpi``) on a small sheet such as a check, fed short edge first.
 

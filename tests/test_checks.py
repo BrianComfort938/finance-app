@@ -108,7 +108,7 @@ def test_payment_from_row_uses_stored_lines():
                          "lines": [{"description": "A", "amount": 100, "account": "4"},
                                    {"description": "B", "amount": 50, "account": "52"}]})
     p = chk.payment_from_row(row)
-    assert p.total == 150 and [l.account for l in p.lines] == ["04", "52"] and p.invoice_date == "05/03/2026"
+    assert p.total == 150 and [l.account for l in p.lines] == ["04", "52"] and p.date == "05/03/2026" and p.invoice_date == ""
 
 
 def test_payment_from_row_without_lines_is_one_line():

@@ -45,11 +45,21 @@ def print_rows(widget, app, rows: list[dict], on_done: Callable[[list[dict]], No
     if not rows:
         dialogs.error(widget, "Select transactions first.", "Print")
         return
+    if len(rows) > 1:                   # chosen one by one, a record is always printed
+        wanted = [r for r in rows if r.get("receipt_status") != "none"]
+        skipped, rows = len(rows) - len(wanted), wanted
+        if not rows:
+            dialogs.error(widget, "None of these need a receipt.", "Print")
+            return
+    else:
+        skipped = 0
     waiting = [r for r in rows if not wr.receipt_items(r)]
     if ask:
         msg = f"Print {len(rows)} record(s)?"
         if waiting:
             msg += f"\n\n{len(waiting)} of them have no receipt attached."
+        if skipped:
+            msg += f"\n\n{skipped} more need no receipt and are skipped."
         if not dialogs.confirm(widget, msg, "Print"):
             return
     cfg, store = app.cfg, app.store
@@ -75,7 +85,7 @@ def print_cover(widget, app, rows: list[dict]) -> None:
 
 
 class ReceiptsDialog(tk.Toplevel):
-    """The receipts attached to one transaction: add photos or PDFs, remove, mark as waiting, print."""
+    """The receipts attached to one transaction: add photos or PDFs, remove, set the receipt status, print."""
 
     def __init__(self, parent, app, row: dict, on_change: Callable[[dict], None] | None = None):
         super().__init__(parent)
@@ -102,9 +112,10 @@ class ReceiptsDialog(tk.Toplevel):
         self.add_btn.pack(side="left")
         self.print_btn = ttk.Button(bar, text="Print", command=self.print_record)
         self.print_btn.pack(side="left", padx=6)
-        self.waiting = tk.BooleanVar()
-        ttk.Checkbutton(bar, text="Waiting", variable=self.waiting, command=self.toggle_waiting).pack(
-            side="left", padx=(12, 0))
+        self.receipt_status = tk.StringVar()
+        for value, label in (("waiting", "Waiting"), ("complete", "Complete"), ("none", "None")):
+            ttk.Radiobutton(bar, text=label, value=value, variable=self.receipt_status,
+                            command=self.set_status).pack(side="left", padx=(12, 0))
         ttk.Button(bar, text="Close", command=self.destroy).pack(side="right")
         self.status = StatusLabel(outer, wraplength=760)
         self.status.pack(fill="x", pady=(6, 0))
@@ -119,7 +130,7 @@ class ReceiptsDialog(tk.Toplevel):
         printed = str(r.get("printed_at") or "").replace("T", " ")[:16]
         self.sub.configure(text=f"{fmt_amount(r.get('amount') or 0)}     {r.get('description') or ''}"
                                 + (f"     Printed {printed}" if printed else ""))
-        self.waiting.set(r.get("receipt_status") == "waiting")
+        self.receipt_status.set(r.get("receipt_status") or "")
         for w in self.grid_box.winfo_children():
             w.destroy()
         self._images = []
@@ -174,9 +185,9 @@ class ReceiptsDialog(tk.Toplevel):
         except Exception as e:  # noqa: BLE001
             self.status.show(str(e), "error")
 
-    def toggle_waiting(self) -> None:
+    def set_status(self) -> None:
         try:
-            wr.set_receipt_status(self.store, [self.row], "waiting" if self.waiting.get() else "complete")
+            wr.set_receipt_status(self.store, [self.row], self.receipt_status.get())
             self._changed(self.store.get("transactions", self.row["id"]) or self.row)
         except Exception as e:  # noqa: BLE001
             self.status.show(str(e), "error")

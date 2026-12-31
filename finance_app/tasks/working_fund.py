@@ -292,19 +292,20 @@ def paper_cells(req: PaymentRequest, numbers: Iterable[Any] = ()) -> dict[str, A
     return cells
 
 
-def transaction_rows(req: PaymentRequest, printed: bool = False) -> list[dict]:
-    """One store row per line. Printed with the paper form = complete, saved only = waiting."""
+def transaction_rows(req: PaymentRequest, printed: bool = False, no_receipt: bool = False) -> list[dict]:
+    """One store row per line. Printed with the paper form = complete, saved only = waiting (or none expected)."""
     now = dt.datetime.now().replace(microsecond=0)
     return [{
         "date": req.date, "period": norm_period(req.period), "beneficiary": req.beneficiary,
         "description": l.description.strip(), "amount": int(l.amount), "account_code": accounts.get(l.account).code,
         "method": req.method, "wave_account": req.wave_account if req.method == "wave" else "",
         "source": "manual", "recorded_at": now,
-        "receipt_status": "complete" if printed else "waiting", "printed_at": now if printed else None,
+        "receipt_status": "complete" if printed else "none" if no_receipt else "waiting", "printed_at": now if printed else None,
     } for l in req.lines]
 
 
-def submit_request(ctx: TaskContext, cfg, store, req: PaymentRequest, do_print: bool, do_save: bool) -> dict:
+def submit_request(ctx: TaskContext, cfg, store, req: PaymentRequest, do_print: bool, do_save: bool,
+                   no_receipt: bool = False) -> dict:
     """Validate, record every line (first), then print the paper copy."""
     validate_request(req, for_paper=do_print)
     if not (do_print or do_save):
@@ -316,7 +317,8 @@ def submit_request(ctx: TaskContext, cfg, store, req: PaymentRequest, do_print: 
         if not req.period:
             raise ValueError("Set the period first.")
         ctx.log(f"Recording {len(req.lines)} line(s) for {req.beneficiary} ({fmt_amount(req.total)} XOF)...")
-        saved_rows = store.insert_many("transactions", transaction_rows(req, printed=do_print))
+        saved_rows = store.insert_many("transactions", transaction_rows(req, printed=do_print,
+                                                                              no_receipt=no_receipt))
         result["saved"] = True
         result["ids"] = [r["id"] for r in saved_rows]
         numbers = ", ".join(number_text(r.get("number")) for r in saved_rows if r.get("number"))

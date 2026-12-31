@@ -40,7 +40,7 @@ def sheets_service(cfg):
         raise BackendError("The Google API packages are not installed.") from e
     cred_file = cfg.resolve_path("google.credentials_file")
     if not cred_file.exists():
-        raise BackendError(f"Google credentials file not found: {cred_file}. Set it in Settings -> Cloud.")
+        raise BackendError(f"Google credentials file not found: {cred_file}. Set it in Settings > Cloud.")
     token_file = Path(cred_file).with_name("token_sheets.pkl")
     creds = None
     if token_file.exists():

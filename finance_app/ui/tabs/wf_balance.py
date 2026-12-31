@@ -6,6 +6,7 @@ from tkinter import ttk
 
 from ...core.office import fmt_amount
 from ...tasks import wf_close
+from ...tasks.payments import PRF_METHODS
 from ...tasks import working_fund as wf
 from ...tasks.wf_print import output_html
 from ..base import BaseTab
@@ -53,6 +54,9 @@ class Tab(BaseTab):
         act.pack(fill="x", pady=10)
         self.prf_btn = ttk.Button(act, text="PRF", style="Accent.TButton", command=self.fill_prf)
         self.prf_btn.pack(side="left")
+        self.prf_method = tk.StringVar(value="Check")
+        ttk.Combobox(act, textvariable=self.prf_method, values=list(PRF_METHODS.values()), state="readonly",
+                     width=7).pack(side="left", padx=(6, 0))
         self.list_btn = ttk.Button(act, text="Print", command=self.print_list)
         self.list_btn.pack(side="left", padx=6)
         self.log_btn = ttk.Button(act, text="Log", command=self.log_balance)
@@ -133,14 +137,14 @@ class Tab(BaseTab):
 
     # ------------------------------------------------------------------ actions
     def fill_prf(self) -> None:
-        period = self._period()
+        period, method = self._period(), self.prf_method.get()
 
         def done(res):
             self.last_prf = str(res["path"])
             if res["unmapped"]:
                 self.status.show(f"PRF: {len(res['unmapped'])} account(s) did not fit", "warn")
 
-        self.run(lambda ctx: wf_close.make_closure(ctx, self.cfg, self.store, period), name="PRF",
+        self.run(lambda ctx: wf_close.make_closure(ctx, self.cfg, self.store, period, method=method), name="PRF",
                  buttons=[self.prf_btn], on_success=done)
 
     def print_list(self) -> None:

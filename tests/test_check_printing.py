@@ -38,7 +38,7 @@ def test_check_settings_and_cutting_the_check_out():
     from PIL import Image
     c = Config(path=Path("unused.json"), use_keyring=False)
     s = pay.check_settings(c)
-    assert s["size"] == (175.0, 80.0) and s["right"] == 0 and s["down"] == 0 and not s["flip"]
+    assert s["size"] == (173.0, 84.0) and s["right"] == 0 and s["down"] == 0 and not s["flip"]
     c.set("printing.check_width", "80")             # either way round
     c.set("printing.check_height", "175")
     c.set("printing.check_left", "-2,5")            # offsets may be negative

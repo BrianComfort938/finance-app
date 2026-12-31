@@ -175,10 +175,10 @@ def payment_from_row(r: dict) -> pay.Payment:
                           _norm_account(r.get("account") or r.get("account_code")))]
     date = r.get("date") or ""
     try:
-        invoice = dt.date.fromisoformat(date).strftime("%d/%m/%Y")
+        paid = dt.date.fromisoformat(date).strftime("%d/%m/%Y")
     except ValueError:
-        invoice = dt.date.today().strftime("%d/%m/%Y")
-    return pay.Payment(r.get("vendor") or "", lines, invoice, r.get("requester") or "")
+        paid = dt.date.today().strftime("%d/%m/%Y")
+    return pay.Payment(r.get("vendor") or "", lines, requester=r.get("requester") or "", date=paid)
 
 
 def journal_items(rows: Sequence[dict]) -> list[tuple[str, pay.Payment, dict]]:

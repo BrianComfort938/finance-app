@@ -137,13 +137,16 @@ class AutoScrollFrame(ttk.Frame):
 
 # --------------------------------------------------------------------------- inputs
 class DateEntry(ttk.Frame):
-    """dd/mm/yyyy entry with a 'Today' button."""
+    """dd/mm/yyyy entry with a 'Today' button. ``optional``: starts empty, may stay empty, no button."""
 
-    def __init__(self, parent, initial: dt.date | None = None, width: int = 12):
+    def __init__(self, parent, initial: dt.date | None = None, width: int = 12, optional: bool = False):
         super().__init__(parent)
-        self.var = tk.StringVar(value=(initial or dt.date.today()).strftime("%d/%m/%Y"))
+        self.optional = optional
+        start = initial or (None if optional else dt.date.today())
+        self.var = tk.StringVar(value=start.strftime("%d/%m/%Y") if start else "")
         ttk.Entry(self, textvariable=self.var, width=width).pack(side="left")
-        ttk.Button(self, text="Today", command=self.today).pack(side="left", padx=(6, 0))
+        if not optional:
+            ttk.Button(self, text="Today", command=self.today).pack(side="left", padx=(6, 0))
 
     def today(self):
         self.var.set(dt.date.today().strftime("%d/%m/%Y"))
@@ -152,6 +155,8 @@ class DateEntry(ttk.Frame):
         return parse_dmy(self.var.get())
 
     def get_text(self) -> str:
+        if self.optional and not self.var.get().strip():
+            return ""
         return self.get_date().strftime("%d/%m/%Y")
 
     def set_date(self, d: dt.date) -> None:

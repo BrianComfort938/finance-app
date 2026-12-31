@@ -12,6 +12,7 @@ from ...tasks import wf_cloud
 from ...tasks import working_fund as wf
 from .. import theme
 from ..base import BaseTab
+from ..dialogs import choose
 from ..widgets import AccountCombo, DataTable, DateEntry, HoverZoom, MapPanel, StatusLabel, section
 
 METHOD_CHOICES = list(wf.METHODS.values())
@@ -86,9 +87,11 @@ class Tab(BaseTab):
         self._build_detail(right)
         self.shortcut("a", self.approve_btn)
         self.shortcut("s", self.approve_np_btn)
+        self.shortcut("o", self.none_btn)
         self.shortcut("n", self.next_btn)
         self.shortcut("r", self.reject_btn)
         self.shortcut("u", self.undo_btn)
+        self.shortcut("m", self.move_btn)
         self.on_show()
 
     # ------------------------------------------------------------------ layout
@@ -124,6 +127,8 @@ class Tab(BaseTab):
             menu.add_command(label=label, command=lambda c=code: self.apply_shortcut(c))
         quick["menu"] = menu
         quick.grid(row=5, column=1, sticky="w", padx=(8, 0), pady=(4, 0))
+        self.move_btn = ttk.Button(f, text="Mission...", command=self.move)
+        self.move_btn.grid(row=5, column=3, sticky="w", pady=(4, 0))
         self.origin_lbl = ttk.Label(f, wraplength=560, justify="left")
         self.origin_lbl.grid(row=6, column=0, columnspan=4, sticky="w", pady=(4, 0))
         for var in (self.v_ben, self.v_desc, self.v_amount, self.v_method, self.v_wave, self.date.var):
@@ -138,6 +143,8 @@ class Tab(BaseTab):
         self.approve_btn.pack(side="left")
         self.approve_np_btn = ttk.Button(act, text="Save", command=lambda: self.approve(False))
         self.approve_np_btn.pack(side="left", padx=6)
+        self.none_btn = ttk.Button(act, text="No receipt", command=lambda: self.approve(False, no_receipt=True))
+        self.none_btn.pack(side="left", padx=(0, 6))
         self.next_btn = ttk.Button(act, text="Next", command=self.skip)
         self.next_btn.pack(side="left")
         self.reject_btn = ttk.Button(act, text="Reject", style="Danger.TButton", command=self.reject)
@@ -244,7 +251,7 @@ class Tab(BaseTab):
         self.loc_lbl.configure(text="")
         self.map.show_points([])
         self.similar.clear()
-        for b in (self.approve_btn, self.approve_np_btn, self.reject_btn, self.next_btn):
+        for b in (self.approve_btn, self.approve_np_btn, self.none_btn, self.reject_btn, self.next_btn, self.move_btn):
             b.configure(state="disabled")
         self.origin_lbl.configure(text="")
 
@@ -269,9 +276,11 @@ class Tab(BaseTab):
         src = {"portal": "Portal", "aws": "AWS"}.get(tx.source, tx.source)
         extra = f"     Account {tx.account_name}" if tx.account_name and not accounts.is_valid(tx.account_code) else ""
         hint = f"     Period {tx.period_hint}" if tx.period_hint else ""
-        self.origin_lbl.configure(text=f"{src}     {tx.recorded_at.replace('T', ' ')[:16]}{hint}{extra}")
-        for b in (self.approve_btn, self.approve_np_btn, self.reject_btn, self.next_btn):
+        moved = f"     Moved from {wf_cloud.MISSIONS.get(tx.moved_from, tx.moved_from)}" if tx.moved_from else ""
+        self.origin_lbl.configure(text=f"{src}     {tx.recorded_at.replace('T', ' ')[:16]}{hint}{moved}{extra}")
+        for b in (self.approve_btn, self.approve_np_btn, self.none_btn, self.reject_btn, self.next_btn):
             b.configure(state="normal")
+        self.move_btn.configure(state="normal" if tx.source == "portal" else "disabled")
         self.detail_status.show("")
         self._show_attachments(tx)
         self._load_similar(tx)
@@ -434,7 +443,7 @@ class Tab(BaseTab):
                 "account_code": self.acct.code, "date": date}
 
     # ------------------------------------------------------------------ actions
-    def approve(self, do_print: bool = True) -> None:
+    def approve(self, do_print: bool = True, no_receipt: bool = False) -> None:
         tx = self.cur
         if tx is None:
             return
@@ -457,7 +466,7 @@ class Tab(BaseTab):
 
         def task(ctx):
             return wf_cloud.approve(ctx, self.cfg, self.store, source, tx, fields, print_record=do_print,
-                                    exclude=exclude, user=user)
+                                    exclude=exclude, user=user, no_receipt=no_receipt)
 
         def done(res):
             self.history.append({"tx": tx, "action": "approved", "record_id": res["record"]["id"], "source": source})
@@ -466,7 +475,7 @@ class Tab(BaseTab):
             if not res.get("marked"):
                 self.status.show(f"Approved {tx.label}. Cloud not updated.", "warn")
 
-        self.run(task, name="Approve", buttons=[self.approve_btn, self.approve_np_btn, self.reject_btn],
+        self.run(task, name="Approve", buttons=[self.approve_btn, self.approve_np_btn, self.none_btn, self.reject_btn, self.move_btn],
                  on_success=done, quiet_start=True,
                  on_error=lambda e: self.detail_status.show(str(e), "error"))
 
@@ -485,7 +494,29 @@ class Tab(BaseTab):
             self._remove_current(tx)
 
         self.run(lambda ctx: wf_cloud.reject(ctx, source, tx, user), name="Reject",
-                 buttons=[self.approve_btn, self.approve_np_btn, self.reject_btn], on_success=done, quiet_start=True,
+                 buttons=[self.approve_btn, self.approve_np_btn, self.none_btn, self.reject_btn, self.move_btn], on_success=done, quiet_start=True,
+                 on_error=lambda e: self.detail_status.show(str(e), "error"))
+
+    def move(self) -> None:
+        """The phone was set to the wrong mission: hand the transaction to the right one."""
+        tx = self.cur
+        if tx is None:
+            return
+        source, user = self.sources.get(tx.source), self.store.user
+        names = {label: key for key, label in wf_cloud.MISSIONS.items() if key != source.mission}
+        picked = names.get(choose(self, f"Move {tx.label} to", list(names), "Mission"))
+        if not picked:
+            return
+
+        def done(_):
+            self.history.append({"tx": tx, "action": "moved", "record_id": None, "source": source})
+            self.undo_btn.configure(state="normal")
+            self._remove_current(tx)
+            self.status.show(f"Moved {tx.label} to {wf_cloud.MISSIONS[picked]}", "ok")
+
+        self.run(lambda ctx: wf_cloud.move(ctx, self.store, source, tx, picked, user), name="Mission",
+                 buttons=[self.approve_btn, self.approve_np_btn, self.none_btn, self.reject_btn, self.move_btn],
+                 on_success=done, quiet_start=True,
                  on_error=lambda e: self.detail_status.show(str(e), "error"))
 
     def skip(self) -> None:
@@ -509,7 +540,7 @@ class Tab(BaseTab):
             return
         h = self.history[-1]
         tx = h["tx"]
-        what = {"approved": "approval", "rejected": "rejection"}.get(h["action"], h["action"])
+        what = {"approved": "approval", "rejected": "rejection", "moved": "move"}.get(h["action"], h["action"])
         if not self.confirm(f"Undo {what} of {tx.label}?", "Undo"):
             return
 

@@ -95,8 +95,8 @@ DEFAULTS: dict[str, Any] = {
     "browser": {"profile_dir": ""},
     "printing": {"mode": "print",           # print | open | save
                  "check_pause": True,       # ask for the check to be put in before printing it
-                 "check_width": "175",      # check size in mm (standard cheque 175 x 80)
-                 "check_height": "80"},
+                 "check_width": "173",      # check size in mm (what lines up with the mission's checks)
+                 "check_height": "84"},
     "aws": {
         "region": "eu-north-1",
         "table": "Expenses",

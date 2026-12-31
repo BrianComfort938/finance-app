@@ -1,35 +1,34 @@
-A GUI wrapper of multiple scripts written to automate finance secretary processes
+A desktop app that wraps the scripts written to automate the finance secretary's work.
 
-### Missionary Sacred Fund distrubution
-- Calculate per missionary fund allocation based on payment cycle timing and current missionary HSBC card balance. Initiate payments via IMOS.
-  
-### Working Fund tracking
-- Approve transactions stored in the cloud and log both physical and electornic records.
+### Missionary sacred funds
+- Work out each missionary's allotment from the point in the payment cycle and their current HSBC card balance, then start the payments in IMOS.
 
-### Zone Fund refills
-- Calculate zone fund difference and submit a transaction to the cloud
+### Working fund
+- Approve transactions stored in the cloud and log both the paper and electronic records.
+- Send a transaction filed under the wrong mission to the right one (Review > Mission).
 
-### Physical check payout tracking
-- Print physical checks and log them 
+### Office USD
+- Keep a ledger of the office's US dollars: what was put in, who it was given to, and what is left.
 
-### Electronic transfer payout tracking
-- Initiate electronic transfer via IMOS
+### Zone fund refills
+- Work out how much each zone fund is short and submit a transaction to the cloud.
+
+### Checks
+- Print checks and log them.
+
+### E-transfers
+- Start e-transfers in IMOS.
 
 ### IMOS data
 - Sync the mission roster, apartments, and zones
 - Fill journal entries and read back their IMOS reference number
 - Get the vendor list (Settings > Vendors > Get from IMOS) so e-transfers pick the right payee
 
-### Prepaid Utilties
-- Predict energy consumption per apartmnet and sum the mission's prepaid energy costs.
+### Prepaid utilities
+- Predict each apartment's energy use and add up the mission's prepaid energy costs.
 
-### Postpaid
-- Detect due power and water bills accross all missionary apartmnets
+### Postpaid utilities
+- Find the power and water bills due across all missionary apartments.
 
 ### Updating
-Close the Finance App, then in a terminal in the app's folder:
-```
-git pull
-venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-Start the app again with `run_finance_app.bat`.
+The app looks for a new version once a day. When there is one, it asks: **Update now** closes the app, updates it and opens it again. **Later** asks again the next day. Records and settings are kept. To check at any time, use **Help > Update**.
